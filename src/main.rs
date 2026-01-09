@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use lasso::{Spur, ThreadedRodeo};
 use logos::Logos;
 
 const PROGRAM_1: &str = "
@@ -6,9 +9,12 @@ const PROGRAM_1: &str = "
     }
 ";
 
+type InternedString = Spur;
+
 #[derive(Logos, Debug, PartialEq, Eq, Hash, Clone)]
 #[logos(skip r"[ \t\n]+")]
-enum Token<'source> {
+#[logos(extras = Arc<ThreadedRodeo>)]
+enum Token {
     #[token("fn")]
     Fn,
 
@@ -33,29 +39,31 @@ enum Token<'source> {
     #[regex(r"[1-9][_1-9]*", |lex| lex.slice().parse::<i64>().unwrap())]
     Int(i64),
 
-    #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*")]
-    Ident(&'source str),
+    #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*", |lex| lex.extras.get_or_intern(lex.slice()))]
+    Ident(InternedString),
 }
 
 fn main() {
-    let mut tokens = Token::lexer(PROGRAM_1);
+    let mut tokens = Token::lexer_with_extras(PROGRAM_1, Arc::new(ThreadedRodeo::new()));
+
+    let interner = Arc::clone(&tokens.extras);
 
     assert_eq!(tokens.next().transpose().unwrap(), Some(Token::Fn));
     assert_eq!(
         tokens.next().transpose().unwrap(),
-        Some(Token::Ident("test"))
+        Some(Token::Ident(interner.get("test").unwrap()))
     );
     assert_eq!(tokens.next().transpose().unwrap(), Some(Token::ParenOpen));
     assert_eq!(tokens.next().transpose().unwrap(), Some(Token::ParenClose));
     assert_eq!(tokens.next().transpose().unwrap(), Some(Token::Arrow));
     assert_eq!(
         tokens.next().transpose().unwrap(),
-        Some(Token::Ident("int"))
+        Some(Token::Ident(interner.get("int").unwrap()))
     );
     assert_eq!(tokens.next().transpose().unwrap(), Some(Token::BraceOpen));
     assert_eq!(
         tokens.next().transpose().unwrap(),
-        Some(Token::Ident("add"))
+        Some(Token::Ident(interner.get("add").unwrap()))
     );
     assert_eq!(tokens.next().transpose().unwrap(), Some(Token::ParenOpen));
     assert_eq!(tokens.next().transpose().unwrap(), Some(Token::Int(4)));
