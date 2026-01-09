@@ -44,31 +44,29 @@ enum Token {
 }
 
 fn main() {
-    let mut tokens = Token::lexer_with_extras(PROGRAM_1, Arc::new(ThreadedRodeo::new()));
+    let tokens = Token::lexer_with_extras(PROGRAM_1, Arc::new(ThreadedRodeo::new()));
 
     let interner = Arc::clone(&tokens.extras);
 
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::Fn));
+    let tokens = tokens.collect::<Result<Vec<_>, _>>().unwrap();
+
     assert_eq!(
-        tokens.next().transpose().unwrap(),
-        Some(Token::Ident(interner.get("test").unwrap()))
+        tokens,
+        vec![
+            Token::Fn,
+            Token::Ident(interner.get("test").unwrap()),
+            Token::ParenOpen,
+            Token::ParenClose,
+            Token::Arrow,
+            Token::Ident(interner.get("int").unwrap()),
+            Token::BraceOpen,
+            Token::Ident(interner.get("add").unwrap()),
+            Token::ParenOpen,
+            Token::Int(4),
+            Token::Comma,
+            Token::Int(5),
+            Token::ParenClose,
+            Token::BraceClose,
+        ]
     );
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::ParenOpen));
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::ParenClose));
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::Arrow));
-    assert_eq!(
-        tokens.next().transpose().unwrap(),
-        Some(Token::Ident(interner.get("int").unwrap()))
-    );
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::BraceOpen));
-    assert_eq!(
-        tokens.next().transpose().unwrap(),
-        Some(Token::Ident(interner.get("add").unwrap()))
-    );
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::ParenOpen));
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::Int(4)));
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::Comma));
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::Int(5)));
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::ParenClose));
-    assert_eq!(tokens.next().transpose().unwrap(), Some(Token::BraceClose));
 }
