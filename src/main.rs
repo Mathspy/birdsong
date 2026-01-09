@@ -39,6 +39,8 @@ enum Token {
     #[regex(r"[1-9][_1-9]*", |lex| lex.slice().parse::<i64>().unwrap())]
     Int(i64),
 
+    /// Same as Rust identifiers
+    /// https://doc.rust-lang.org/beta/reference/identifiers.html
     #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*", |lex| lex.extras.get_or_intern(lex.slice()))]
     Ident(InternedString),
 }
