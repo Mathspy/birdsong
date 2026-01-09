@@ -1,7 +1,17 @@
-use std::sync::Arc;
+use std::{cell::Cell, collections::HashMap, sync::Arc};
 
 use lasso::{Spur, ThreadedRodeo};
 use logos::Logos;
+use oxc_allocator::{Allocator as JsAllocator, Box as JsBox, Vec as JsVec};
+use oxc_ast::ast::{
+    ArrowFunctionExpression as JsArrowFunctionExpression, BinaryExpression as JsBinaryExpression,
+    BinaryOperator as JsBinaryOperator, CallExpression as JsCallExpression,
+    Expression as JsExpression, ExpressionStatement as JsExpressionStatement,
+    FormalParameterKind as JsFormalParameterKind, FormalParameters as JsFormalParameters,
+    FunctionBody as JsFunctionBody, NumberBase as JsNumberBase, NumericLiteral as JsNumericLiteral,
+    Program, ReturnStatement as JsReturnStatement, SourceType, Span as JsSpan,
+    Statement as JsStatement,
+};
 
 const PROGRAM_1: &str = "
     fn test() -> int {
@@ -177,6 +187,185 @@ fn parse(tokens: Vec<Token>) -> Result<Ast, ()> {
     })
 }
 
+/// Currently includes built in functions only
+enum Func {
+    Add,
+}
+
+/// Currently includes built in functions only
+enum Ty {
+    Int,
+}
+
+struct Scope {
+    functions: HashMap<InternedString, Func>,
+    _types: HashMap<InternedString, Ty>,
+}
+
+impl Scope {
+    fn new(interner: Arc<ThreadedRodeo>) -> Self {
+        Self {
+            functions: HashMap::from([(interner.get_or_intern("add"), Func::Add)]),
+            _types: HashMap::from([(interner.get_or_intern("int"), Ty::Int)]),
+        }
+    }
+
+    fn get_func(&self, name: InternedString) -> Option<&Func> {
+        self.functions.get(&name)
+    }
+}
+
+fn generate_js_from_test_function(ast: Ast, interner: Arc<ThreadedRodeo>, env: Scope) -> String {
+    let function = ast
+        .functions
+        .into_iter()
+        .find(|func| {
+            func.name
+                == interner
+                    .get("test")
+                    .expect("couldn't find test interned string in test")
+        })
+        .expect("couldn't find test function in test");
+
+    let allocator = JsAllocator::new();
+
+    fn js_program_boilerplate<'a>(
+        body: JsFunctionBody<'a>,
+        allocator: &'a JsAllocator,
+    ) -> Program<'a> {
+        Program {
+            // TODO: Proper span information needed for generation?
+            span: JsSpan::empty(0),
+            source_text: "",
+            comments: JsVec::new_in(allocator),
+            hashbang: None,
+            directives: JsVec::new_in(allocator),
+            body: JsVec::from_array_in(
+                [JsStatement::ExpressionStatement(JsBox::new_in(
+                    JsExpressionStatement {
+                        span: JsSpan::empty(0),
+                        expression: JsExpression::CallExpression(JsBox::new_in(
+                            JsCallExpression {
+                                span: JsSpan::empty(0),
+                                callee: JsExpression::ArrowFunctionExpression(JsBox::new_in(
+                                    JsArrowFunctionExpression {
+                                        span: JsSpan::empty(0),
+                                        type_parameters: None,
+                                        params: JsBox::new_in(
+                                            JsFormalParameters {
+                                                span: JsSpan::empty(0),
+                                                items: JsVec::new_in(allocator),
+                                                rest: None,
+                                                kind: JsFormalParameterKind::ArrowFormalParameters,
+                                            },
+                                            allocator,
+                                        ),
+                                        return_type: None,
+                                        body: JsBox::new_in(body, allocator),
+                                        scope_id: Cell::new(None),
+                                        expression: false,
+                                        r#async: false,
+                                        // TODO: Should we set this to true? All our applications will always be pure
+                                        pure: false,
+                                        pife: true,
+                                    },
+                                    allocator,
+                                )),
+                                type_arguments: None,
+                                arguments: JsVec::new_in(allocator),
+                                optional: false,
+                                // TODO: Should we set this to true? All our applications will always be pure
+                                pure: false,
+                            },
+                            allocator,
+                        )),
+                    },
+                    allocator,
+                ))],
+                allocator,
+            ),
+            scope_id: Cell::new(None),
+            source_type: SourceType::mjs(),
+        }
+    }
+
+    fn generate_js_from_expr<'js>(
+        expr: &Expr,
+        scope: &Scope,
+        allocator: &'js JsAllocator,
+    ) -> JsExpression<'js> {
+        match expr {
+            Expr::IntLit(int) => JsExpression::NumericLiteral(JsBox::new_in(
+                JsNumericLiteral {
+                    span: JsSpan::empty(0),
+                    // TODO: This is potentially dangerous
+                    value: *int as f64,
+                    raw: None,
+                    base: JsNumberBase::Decimal,
+                },
+                allocator,
+            )),
+            Expr::FunctionCall(function_call_expr) => {
+                let Some(function_to_call) = scope.get_func(function_call_expr.name) else {
+                    todo!();
+                };
+
+                match function_to_call {
+                    Func::Add => {
+                        if function_call_expr.args.len() != 2 {
+                            todo!();
+                        }
+
+                        JsExpression::BinaryExpression(JsBox::new_in(
+                            JsBinaryExpression {
+                                span: JsSpan::empty(0),
+                                left: generate_js_from_expr(
+                                    function_call_expr.args.first().unwrap(),
+                                    scope,
+                                    allocator,
+                                ),
+                                right: generate_js_from_expr(
+                                    function_call_expr.args.get(1).unwrap(),
+                                    scope,
+                                    allocator,
+                                ),
+                                operator: JsBinaryOperator::Addition,
+                            },
+                            allocator,
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    let program = js_program_boilerplate(
+        JsFunctionBody {
+            span: JsSpan::empty(0),
+            directives: JsVec::new_in(&allocator),
+            statements: JsVec::from_array_in(
+                [JsStatement::ReturnStatement(JsBox::new_in(
+                    JsReturnStatement {
+                        span: JsSpan::empty(0),
+                        argument: Some(generate_js_from_expr(
+                            &function.body.last_expr,
+                            &env,
+                            &allocator,
+                        )),
+                    },
+                    &allocator,
+                ))],
+                &allocator,
+            ),
+        },
+        &allocator,
+    );
+
+    let generator = oxc_codegen::Codegen::new();
+    let output = generator.build(&program);
+    output.code
+}
+
 fn main() {
     let tokens = Token::lexer_with_extras(PROGRAM_1, Arc::new(ThreadedRodeo::new()));
 
@@ -220,5 +409,10 @@ fn main() {
                 }
             }]
         }
+    );
+
+    println!(
+        "{}",
+        generate_js_from_test_function(ast, Arc::clone(&interner), Scope::new(interner))
     );
 }
