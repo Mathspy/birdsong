@@ -117,8 +117,7 @@ fn parse(tokens: Vec<Token>) -> Result<Ast, ()> {
                 let mut args = Vec::new();
                 let mut tokens = tokens;
                 loop {
-                    if let Some(Token::ParenClose) = tokens.first() {
-                        let (_, new_tokens) = tokens.split_first().unwrap();
+                    if let Some((&Token::ParenClose, new_tokens)) = tokens.split_first() {
                         tokens = new_tokens;
                         break;
                     }
