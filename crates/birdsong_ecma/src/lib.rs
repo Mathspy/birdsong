@@ -44,17 +44,56 @@ where
 
 impl<T> IteratorWithPosition for T where T: Iterator {}
 
+struct List<I, T>(I)
+where
+    I: IntoIterator<Item = T> + Copy,
+    T: Display;
+
+impl<I, T> Display for List<I, T>
+where
+    I: IntoIterator<Item = T> + Copy,
+    T: Display,
+{
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for item in self.0.into_iter() {
+            item.fmt(f)?;
+        }
+
+        Ok(())
+    }
+}
+
+struct CommaSeparatedList<I, T>(I)
+where
+    I: IntoIterator<Item = T> + Copy,
+    T: Display;
+
+impl<I, T> Display for CommaSeparatedList<I, T>
+where
+    I: IntoIterator<Item = T> + Copy,
+    T: Display,
+{
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (position, item) in self.0.into_iter().with_position() {
+            item.fmt(f)?;
+            if let Position::NotLast = position {
+                f.write_char(',')?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
 pub struct EcmaAst {
     pub body: Vec<EcmaStatement>,
 }
 
 impl Display for EcmaAst {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for statement in &self.body {
-            statement.fmt(f)?;
-        }
-
-        Ok(())
+        write!(f, "{}", List(&self.body))
     }
 }
 
@@ -86,9 +125,7 @@ pub struct EcmaExpressionStatement {
 
 impl Display for EcmaExpressionStatement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{};", self.expression)?;
-
-        Ok(())
+        write!(f, "{};", self.expression)
     }
 }
 
@@ -165,17 +202,12 @@ pub struct EcmaCallExpression {
 
 impl Display for EcmaCallExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "({})(", self.callee)?;
-        for (position, argument) in self.arguments.iter().with_position() {
-            argument.fmt(f)?;
-
-            if let Position::NotLast = position {
-                f.write_char(',')?;
-            }
-        }
-        f.write_char(')')?;
-
-        Ok(())
+        write!(
+            f,
+            "({})({})",
+            self.callee,
+            CommaSeparatedList(&self.arguments)
+        )
     }
 }
 
@@ -186,21 +218,12 @@ pub struct EcmaArrowFunctionExpression {
 
 impl Display for EcmaArrowFunctionExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_char('(')?;
-        for (position, param) in self.params.items.iter().with_position() {
-            param.fmt(f)?;
-
-            if let Position::NotLast = position {
-                f.write_char(',')?;
-            }
-        }
-        f.write_str(")=>{")?;
-        for statement in &self.body {
-            statement.fmt(f)?;
-        }
-        f.write_char('}')?;
-
-        Ok(())
+        write!(
+            f,
+            "({})=>{{{}}}",
+            CommaSeparatedList(&self.params.items),
+            List(&self.body)
+        )
     }
 }
 
