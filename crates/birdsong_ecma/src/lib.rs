@@ -1,4 +1,31 @@
-use std::fmt::{self, Display, Write};
+use std::{
+    borrow::Cow,
+    fmt::{self, Display, Write},
+};
+
+enum Position {
+    NotLast,
+    Last,
+}
+
+trait IteratorWithPosition: Iterator + ExactSizeIterator + Sized {
+    fn with_position(self) -> impl Iterator<Item = (Position, Self::Item)> {
+        let count = self.len();
+
+        self.enumerate().map(move |(num, param)| {
+            (
+                if num + 1 == count {
+                    Position::Last
+                } else {
+                    Position::NotLast
+                },
+                param,
+            )
+        })
+    }
+}
+
+impl<T> IteratorWithPosition for T where T: Iterator + ExactSizeIterator + Sized {}
 
 pub struct EcmaAst {
     pub body: Vec<EcmaStatement>,
@@ -17,6 +44,7 @@ impl Display for EcmaAst {
 pub enum EcmaStatement {
     ExpressionStatement(Box<EcmaExpressionStatement>),
     ReturnStatement(Box<EcmaReturnStatement>),
+    DeclarationStatement(Box<EcmaDeclarationStatement>),
 }
 
 impl Display for EcmaStatement {
@@ -26,6 +54,9 @@ impl Display for EcmaStatement {
                 ecma_expression_statement.fmt(f)
             }
             EcmaStatement::ReturnStatement(ecma_return_statement) => ecma_return_statement.fmt(f),
+            EcmaStatement::DeclarationStatement(ecma_declaration_statement) => {
+                ecma_declaration_statement.fmt(f)
+            }
         }
     }
 }
@@ -58,11 +89,36 @@ impl Display for EcmaReturnStatement {
     }
 }
 
+pub enum EcmaDeclarationStatementKind {
+    Const,
+}
+
+impl Display for EcmaDeclarationStatementKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EcmaDeclarationStatementKind::Const => write!(f, "const"),
+        }
+    }
+}
+
+pub struct EcmaDeclarationStatement {
+    pub kind: EcmaDeclarationStatementKind,
+    pub name: Cow<'static, str>,
+    pub value: EcmaExpression,
+}
+
+impl Display for EcmaDeclarationStatement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}={};", self.kind, self.name, self.value)
+    }
+}
+
 pub enum EcmaExpression {
     CallExpression(Box<EcmaCallExpression>),
     ArrowFunctionExpression(Box<EcmaArrowFunctionExpression>),
     NumericLiteral(Box<EcmaNumericLiteral>),
     BinaryExpression(Box<EcmaBinaryExpression>),
+    IdentifierExpression(Box<EcmaIdentifierExpression>),
 }
 
 impl Display for EcmaExpression {
@@ -76,17 +132,29 @@ impl Display for EcmaExpression {
             EcmaExpression::BinaryExpression(ecma_binary_expression) => {
                 ecma_binary_expression.fmt(f)
             }
+            EcmaExpression::IdentifierExpression(ecma_identifier_expression) => {
+                ecma_identifier_expression.fmt(f)
+            }
         }
     }
 }
 
 pub struct EcmaCallExpression {
     pub callee: EcmaExpression,
+    pub arguments: Vec<EcmaExpression>,
 }
 
 impl Display for EcmaCallExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "({})()", self.callee)?;
+        write!(f, "({})(", self.callee)?;
+        for (position, argument) in self.arguments.iter().with_position() {
+            argument.fmt(f)?;
+
+            if let Position::NotLast = position {
+                f.write_char(',')?;
+            }
+        }
+        f.write_char(')')?;
 
         Ok(())
     }
@@ -99,7 +167,15 @@ pub struct EcmaArrowFunctionExpression {
 
 impl Display for EcmaArrowFunctionExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("()=>{")?;
+        f.write_char('(')?;
+        for (position, param) in self.params.items.iter().with_position() {
+            param.fmt(f)?;
+
+            if let Position::NotLast = position {
+                f.write_char(',')?;
+            }
+        }
+        f.write_str(")=>{")?;
         for statement in &self.body {
             statement.fmt(f)?;
         }
@@ -110,7 +186,17 @@ impl Display for EcmaArrowFunctionExpression {
 }
 
 pub struct EcmaFormalParameters {
-    // TODO: we haven't needed parameters yet so until then this is empty
+    pub items: Vec<EcmaFormalParameter>,
+}
+
+pub struct EcmaFormalParameter {
+    pub name: Cow<'static, str>,
+}
+
+impl Display for EcmaFormalParameter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.name.fmt(f)
+    }
 }
 
 pub enum EcmaNumericLiteral {
@@ -150,5 +236,15 @@ impl Display for EcmaBinaryOperator {
         match self {
             EcmaBinaryOperator::Addition => write!(f, "+"),
         }
+    }
+}
+
+pub struct EcmaIdentifierExpression {
+    pub id: Cow<'static, str>,
+}
+
+impl Display for EcmaIdentifierExpression {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.id.fmt(f)
     }
 }

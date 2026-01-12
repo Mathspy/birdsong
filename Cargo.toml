@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 birdsong_ecma = { path = "./crates/birdsong_ecma" }
+boxcar = "0.2.14"
 lasso = { version = "0.7.3", features = ["multi-threaded"] }
 logos = "0.16.0"
 

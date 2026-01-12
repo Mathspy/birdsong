@@ -1,10 +1,12 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use birdsong_ecma::{
     EcmaArrowFunctionExpression, EcmaAst, EcmaBinaryExpression, EcmaBinaryOperator,
-    EcmaCallExpression, EcmaExpression, EcmaExpressionStatement, EcmaFormalParameters,
+    EcmaCallExpression, EcmaDeclarationStatement, EcmaDeclarationStatementKind, EcmaExpression,
+    EcmaExpressionStatement, EcmaFormalParameter, EcmaFormalParameters, EcmaIdentifierExpression,
     EcmaNumericLiteral, EcmaReturnStatement, EcmaStatement,
 };
+use boxcar::Vec as ConcurrentVec;
 use lasso::{Spur, ThreadedRodeo};
 use logos::Logos;
 
@@ -183,6 +185,7 @@ fn parse(tokens: Vec<Token>) -> Result<Ast, ()> {
 }
 
 /// Currently includes built in functions only
+#[derive(Clone, Copy)]
 enum Func {
     Add,
 }
@@ -195,6 +198,8 @@ enum Ty {
 struct Scope {
     functions: HashMap<InternedString, Func>,
     _types: HashMap<InternedString, Ty>,
+
+    visted_builtin_functions: Arc<ConcurrentVec<Func>>,
 }
 
 impl Scope {
@@ -202,11 +207,17 @@ impl Scope {
         Self {
             functions: HashMap::from([(interner.get_or_intern("add"), Func::Add)]),
             _types: HashMap::from([(interner.get_or_intern("int"), Ty::Int)]),
+
+            visted_builtin_functions: Arc::new(ConcurrentVec::new()),
         }
     }
 
     fn get_func(&self, name: InternedString) -> Option<&Func> {
         self.functions.get(&name)
+    }
+
+    fn mark_visited_function(&self, func: &Func) {
+        self.visted_builtin_functions.push(*func);
     }
 }
 
@@ -222,21 +233,18 @@ fn generate_ecma_from_test_function(ast: Ast, interner: Arc<ThreadedRodeo>, env:
         })
         .expect("couldn't find test function in test");
 
-    fn ecma_program_boilerplate(body: Vec<EcmaStatement>) -> EcmaAst {
-        EcmaAst {
-            body: vec![EcmaStatement::ExpressionStatement(Box::new(
-                EcmaExpressionStatement {
-                    expression: EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
-                        callee: EcmaExpression::ArrowFunctionExpression(Box::new(
-                            EcmaArrowFunctionExpression {
-                                params: EcmaFormalParameters {},
-                                body,
-                            },
-                        )),
-                    })),
-                },
-            ))],
-        }
+    fn ecma_test_function_boilerplate(body: Vec<EcmaStatement>) -> EcmaStatement {
+        EcmaStatement::ExpressionStatement(Box::new(EcmaExpressionStatement {
+            expression: EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
+                callee: EcmaExpression::ArrowFunctionExpression(Box::new(
+                    EcmaArrowFunctionExpression {
+                        params: EcmaFormalParameters { items: Vec::new() },
+                        body,
+                    },
+                )),
+                arguments: Vec::new(),
+            })),
+        }))
     }
 
     fn generate_ecma_from_expr(expr: &Expr, scope: &Scope) -> EcmaExpression {
@@ -249,22 +257,30 @@ fn generate_ecma_from_test_function(ast: Ast, interner: Arc<ThreadedRodeo>, env:
                     todo!();
                 };
 
+                scope.mark_visited_function(function_to_call);
+
                 match function_to_call {
                     Func::Add => {
                         if function_call_expr.args.len() != 2 {
                             todo!();
                         }
 
-                        EcmaExpression::BinaryExpression(Box::new(EcmaBinaryExpression {
-                            left: generate_ecma_from_expr(
-                                function_call_expr.args.first().unwrap(),
-                                scope,
-                            ),
-                            operator: EcmaBinaryOperator::Addition,
-                            right: generate_ecma_from_expr(
-                                function_call_expr.args.get(1).unwrap(),
-                                scope,
-                            ),
+                        EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
+                            callee: EcmaExpression::IdentifierExpression(Box::new(
+                                EcmaIdentifierExpression {
+                                    id: Cow::from("add"),
+                                },
+                            )),
+                            arguments: vec![
+                                generate_ecma_from_expr(
+                                    function_call_expr.args.first().unwrap(),
+                                    scope,
+                                ),
+                                generate_ecma_from_expr(
+                                    function_call_expr.args.get(1).unwrap(),
+                                    scope,
+                                ),
+                            ],
                         }))
                     }
                 }
@@ -272,11 +288,60 @@ fn generate_ecma_from_test_function(ast: Ast, interner: Arc<ThreadedRodeo>, env:
         }
     }
 
-    let ecma_ast = ecma_program_boilerplate(vec![EcmaStatement::ReturnStatement(Box::new(
-        EcmaReturnStatement {
-            argument: Some(generate_ecma_from_expr(&function.body.last_expr, &env)),
-        },
-    ))]);
+    fn generate_ecma_builtin_function(func: &Func) -> EcmaStatement {
+        match func {
+            Func::Add => EcmaStatement::DeclarationStatement(Box::new(EcmaDeclarationStatement {
+                kind: EcmaDeclarationStatementKind::Const,
+                name: Cow::from("add"),
+                value: EcmaExpression::ArrowFunctionExpression(Box::new(
+                    EcmaArrowFunctionExpression {
+                        params: EcmaFormalParameters {
+                            items: vec![
+                                EcmaFormalParameter {
+                                    name: Cow::from("a"),
+                                },
+                                EcmaFormalParameter {
+                                    name: Cow::from("b"),
+                                },
+                            ],
+                        },
+                        body: vec![EcmaStatement::ReturnStatement(Box::new(
+                            EcmaReturnStatement {
+                                argument: Some(EcmaExpression::BinaryExpression(Box::new(
+                                    EcmaBinaryExpression {
+                                        left: EcmaExpression::IdentifierExpression(Box::new(
+                                            EcmaIdentifierExpression { id: Cow::from("a") },
+                                        )),
+                                        operator: EcmaBinaryOperator::Addition,
+                                        right: EcmaExpression::IdentifierExpression(Box::new(
+                                            EcmaIdentifierExpression { id: Cow::from("b") },
+                                        )),
+                                    },
+                                ))),
+                            },
+                        ))],
+                    },
+                )),
+            })),
+        }
+    }
+
+    let test_function_statement =
+        ecma_test_function_boilerplate(vec![EcmaStatement::ReturnStatement(Box::new(
+            EcmaReturnStatement {
+                argument: Some(generate_ecma_from_expr(&function.body.last_expr, &env)),
+            },
+        ))]);
+
+    let mut body = Vec::with_capacity(env.visted_builtin_functions.count() + 1);
+    body.extend(
+        env.visted_builtin_functions
+            .iter()
+            .map(|(_, func)| generate_ecma_builtin_function(func)),
+    );
+    body.push(test_function_statement);
+
+    let ecma_ast = EcmaAst { body };
 
     format!("{ecma_ast}")
 }
