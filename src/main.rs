@@ -265,21 +265,21 @@ fn generate_ecma_from_test_function(ast: Ast, interner: Arc<ThreadedRodeo>, env:
                         }
 
                         EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
-                            callee: EcmaExpression::IdentifierExpression(Box::new(
-                                EcmaIdentifierExpression {
-                                    id: Cow::from("add"),
-                                },
-                            )),
-                            arguments: vec![
-                                generate_ecma_from_expr(
+                            callee: EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
+                                callee: EcmaExpression::IdentifierExpression(Box::new(
+                                    EcmaIdentifierExpression {
+                                        id: Cow::from("add"),
+                                    },
+                                )),
+                                arguments: vec![generate_ecma_from_expr(
                                     function_call_expr.args.first().unwrap(),
                                     scope,
-                                ),
-                                generate_ecma_from_expr(
-                                    function_call_expr.args.get(1).unwrap(),
-                                    scope,
-                                ),
-                            ],
+                                )],
+                            })),
+                            arguments: vec![generate_ecma_from_expr(
+                                function_call_expr.args.get(1).unwrap(),
+                                scope,
+                            )],
                         }))
                     }
                 }
@@ -289,7 +289,7 @@ fn generate_ecma_from_test_function(ast: Ast, interner: Arc<ThreadedRodeo>, env:
 
     fn generate_ecma_builtin_function(func: &Func) -> EcmaStatement {
         match func {
-            Func::Add => EcmaStatement::RawStatement("const add=(a,b)=>{return a+b;};"),
+            Func::Add => EcmaStatement::RawStatement("const add=(a)=>(b)=>a+b;"),
         }
     }
 
