@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     fmt::{self, Display, Write},
+    iter::{Fuse, Peekable},
 };
 
 enum Position {
@@ -8,24 +9,40 @@ enum Position {
     Last,
 }
 
-trait IteratorWithPosition: Iterator + ExactSizeIterator + Sized {
-    fn with_position(self) -> impl Iterator<Item = (Position, Self::Item)> {
-        let count = self.len();
+/// Inspired by itertools's WithPosition implementation, taken with the permission of the MIT,
+/// Apache-2 licenses
+struct WithPosition<I>
+where
+    I: Iterator,
+{
+    peekable: Peekable<Fuse<I>>,
+}
 
-        self.enumerate().map(move |(num, param)| {
-            (
-                if num + 1 == count {
-                    Position::Last
-                } else {
-                    Position::NotLast
-                },
-                param,
-            )
-        })
+trait IteratorWithPosition: Iterator + Sized {
+    fn with_position(self) -> WithPosition<Self> {
+        WithPosition {
+            peekable: self.fuse().peekable(),
+        }
     }
 }
 
-impl<T> IteratorWithPosition for T where T: Iterator + ExactSizeIterator + Sized {}
+impl<I> Iterator for WithPosition<I>
+where
+    I: Iterator,
+{
+    type Item = (Position, I::Item);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.peekable.next()?;
+
+        match self.peekable.peek() {
+            Some(_) => Some((Position::NotLast, item)),
+            None => Some((Position::Last, item)),
+        }
+    }
+}
+
+impl<T> IteratorWithPosition for T where T: Iterator {}
 
 pub struct EcmaAst {
     pub body: Vec<EcmaStatement>,
