@@ -4,8 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+birdsong_ecma = { path = "./crates/birdsong_ecma" }
 lasso = { version = "0.7.3", features = ["multi-threaded"] }
 logos = "0.16.0"
-oxc_allocator = "0.107.0"
-oxc_ast = "0.107.0"
-oxc_codegen = "0.107.0"
+
+[workspace]
+members = [
+  "crates/birdsong_ecma"
+]
