@@ -1,10 +1,9 @@
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use birdsong_ecma::{
-    EcmaArrowFunctionExpression, EcmaAst, EcmaBinaryExpression, EcmaBinaryOperator,
-    EcmaCallExpression, EcmaDeclarationStatement, EcmaDeclarationStatementKind, EcmaExpression,
-    EcmaExpressionStatement, EcmaFormalParameter, EcmaFormalParameters, EcmaIdentifierExpression,
-    EcmaNumericLiteral, EcmaReturnStatement, EcmaStatement,
+    EcmaArrowFunctionExpression, EcmaAst, EcmaCallExpression, EcmaExpression,
+    EcmaExpressionStatement, EcmaFormalParameters, EcmaIdentifierExpression, EcmaNumericLiteral,
+    EcmaReturnStatement, EcmaStatement,
 };
 use boxcar::Vec as ConcurrentVec;
 use lasso::{Spur, ThreadedRodeo};
@@ -290,39 +289,7 @@ fn generate_ecma_from_test_function(ast: Ast, interner: Arc<ThreadedRodeo>, env:
 
     fn generate_ecma_builtin_function(func: &Func) -> EcmaStatement {
         match func {
-            Func::Add => EcmaStatement::DeclarationStatement(Box::new(EcmaDeclarationStatement {
-                kind: EcmaDeclarationStatementKind::Const,
-                name: Cow::from("add"),
-                value: EcmaExpression::ArrowFunctionExpression(Box::new(
-                    EcmaArrowFunctionExpression {
-                        params: EcmaFormalParameters {
-                            items: vec![
-                                EcmaFormalParameter {
-                                    name: Cow::from("a"),
-                                },
-                                EcmaFormalParameter {
-                                    name: Cow::from("b"),
-                                },
-                            ],
-                        },
-                        body: vec![EcmaStatement::ReturnStatement(Box::new(
-                            EcmaReturnStatement {
-                                argument: Some(EcmaExpression::BinaryExpression(Box::new(
-                                    EcmaBinaryExpression {
-                                        left: EcmaExpression::IdentifierExpression(Box::new(
-                                            EcmaIdentifierExpression { id: Cow::from("a") },
-                                        )),
-                                        operator: EcmaBinaryOperator::Addition,
-                                        right: EcmaExpression::IdentifierExpression(Box::new(
-                                            EcmaIdentifierExpression { id: Cow::from("b") },
-                                        )),
-                                    },
-                                ))),
-                            },
-                        ))],
-                    },
-                )),
-            })),
+            Func::Add => EcmaStatement::RawStatement("const add=(a,b)=>{return a+b;};"),
         }
     }
 

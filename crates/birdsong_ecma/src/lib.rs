@@ -42,6 +42,7 @@ impl Display for EcmaAst {
 }
 
 pub enum EcmaStatement {
+    RawStatement(&'static str),
     ExpressionStatement(Box<EcmaExpressionStatement>),
     ReturnStatement(Box<EcmaReturnStatement>),
     DeclarationStatement(Box<EcmaDeclarationStatement>),
@@ -50,6 +51,7 @@ pub enum EcmaStatement {
 impl Display for EcmaStatement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            EcmaStatement::RawStatement(raw) => raw.fmt(f),
             EcmaStatement::ExpressionStatement(ecma_expression_statement) => {
                 ecma_expression_statement.fmt(f)
             }
