@@ -320,46 +320,86 @@ fn main() {
 
     let tokens = tokens.collect::<Result<Vec<_>, _>>().unwrap();
 
-    assert_eq!(
-        tokens,
-        vec![
+    let ast = parse(tokens).unwrap();
+
+    println!(
+        "{}",
+        generate_ecma_from_test_function(ast, Arc::clone(&interner), Scope::new(interner))
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use lasso::ThreadedRodeo;
+    use logos::Logos;
+
+    use super::{Ast, Expr, Function, FunctionBody, FunctionCallExpr, PROGRAM_1, Token, parse};
+
+    #[test]
+    fn lexing_genesis() {
+        let tokens = Token::lexer_with_extras(PROGRAM_1, Arc::new(ThreadedRodeo::new()));
+        let interner = Arc::clone(&tokens.extras);
+
+        assert_eq!(
+            tokens.collect::<Result<Vec<_>, _>>(),
+            Ok(vec![
+                Token::Fn,
+                Token::Ident(interner.get("test").unwrap()),
+                Token::ParenOpen,
+                Token::ParenClose,
+                Token::Arrow,
+                Token::Ident(interner.get("int").unwrap()),
+                Token::BraceOpen,
+                Token::Ident(interner.get("add").unwrap()),
+                Token::ParenOpen,
+                Token::Int(4),
+                Token::Comma,
+                Token::Int(5),
+                Token::ParenClose,
+                Token::BraceClose,
+            ])
+        );
+    }
+
+    #[test]
+    fn parsing_genesis() {
+        let interner = Arc::new(ThreadedRodeo::new());
+
+        let tokens = vec![
             Token::Fn,
-            Token::Ident(interner.get("test").unwrap()),
+            Token::Ident(interner.get_or_intern("test")),
             Token::ParenOpen,
             Token::ParenClose,
             Token::Arrow,
-            Token::Ident(interner.get("int").unwrap()),
+            Token::Ident(interner.get_or_intern("int")),
             Token::BraceOpen,
-            Token::Ident(interner.get("add").unwrap()),
+            Token::Ident(interner.get_or_intern("add")),
             Token::ParenOpen,
             Token::Int(4),
             Token::Comma,
             Token::Int(5),
             Token::ParenClose,
             Token::BraceClose,
-        ]
-    );
+        ];
 
-    let ast = parse(tokens).unwrap();
+        let ast = parse(tokens).unwrap();
 
-    assert_eq!(
-        ast,
-        Ast {
-            functions: vec![Function {
-                name: interner.get("test").unwrap(),
-                return_type: interner.get("int").unwrap(),
-                body: FunctionBody {
-                    last_expr: Expr::FunctionCall(FunctionCallExpr {
-                        name: interner.get("add").unwrap(),
-                        args: vec![Expr::IntLit(4), Expr::IntLit(5)]
-                    })
-                }
-            }]
-        }
-    );
-
-    println!(
-        "{}",
-        generate_ecma_from_test_function(ast, Arc::clone(&interner), Scope::new(interner))
-    );
+        assert_eq!(
+            ast,
+            Ast {
+                functions: vec![Function {
+                    name: interner.get("test").unwrap(),
+                    return_type: interner.get("int").unwrap(),
+                    body: FunctionBody {
+                        last_expr: Expr::FunctionCall(FunctionCallExpr {
+                            name: interner.get("add").unwrap(),
+                            args: vec![Expr::IntLit(4), Expr::IntLit(5)]
+                        })
+                    }
+                }]
+            }
+        );
+    }
 }
