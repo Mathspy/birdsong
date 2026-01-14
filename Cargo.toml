@@ -12,4 +12,5 @@ logos = "0.16.0"
 [workspace]
 members = [
   "crates/birdsong_ecma"
+, "xtask"
 ]

@@ -1,0 +1,218 @@
+mod terminal;
+
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+};
+
+const RESULTS_SECTION_DELIMITER: &str = "----------------------------------------";
+const GENERATED_SECTION_DELIMITED: &str = "---------------GENERATED----------------";
+
+fn dir_from_root<P>(dir: P) -> PathBuf
+where
+    P: AsRef<Path>,
+{
+    env::var("CARGO_MANIFEST_DIR")
+        .ok()
+        .as_ref()
+        .map(Path::new)
+        .and_then(|path| path.parent()?.join(dir).canonicalize().ok())
+        .expect("CARGO_MANIFEST_DIR env var is not what it was expected to be")
+}
+
+enum TestResult {
+    Success { content: String, generated: String },
+}
+
+impl TestResult {
+    fn save<P>(&self, path: P)
+    where
+        P: AsRef<Path>,
+    {
+        let TestResult::Success { content, generated } = self;
+
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .expect("TODO");
+
+        file.write_all(
+            format!(
+                "{}
+{}
+{}
+{}
+{}
+",
+                content.trim(),
+                RESULTS_SECTION_DELIMITER,
+                GENERATED_SECTION_DELIMITED,
+                generated.trim(),
+                RESULTS_SECTION_DELIMITER
+            )
+            .as_bytes(),
+        )
+        .expect("TODO");
+    }
+}
+
+// TODO: Better error handling
+fn run_test(test_content: &str) -> TestResult {
+    let target = dir_from_root("target").join("debug/birdsong");
+
+    let mut child = Command::new(target)
+        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn child");
+
+    let mut stdin = child.stdin.take().unwrap();
+    thread::scope(move |scope| {
+        scope.spawn(move || {
+            stdin
+                .write_all(test_content.as_bytes())
+                .expect("Failed to write to stdin");
+        });
+    });
+
+    let output = child.wait_with_output().expect("Failed to read stdout");
+    let output = String::from_utf8(output.stdout).expect("birdsong stdout invalid utf8");
+
+    TestResult::Success {
+        content: test_content.to_owned(),
+        generated: output,
+    }
+}
+
+enum RunResult {
+    Untested(TestResult),
+    Passing,
+}
+
+fn test_file(test_content: &str) -> RunResult {
+    let (test_content, results_section) = match test_content.split_once(RESULTS_SECTION_DELIMITER) {
+        Some(split) => split,
+        None => return RunResult::Untested(run_test(test_content)),
+    };
+
+    let results_section = match results_section.split_once(RESULTS_SECTION_DELIMITER) {
+        Some((results_section, "\n")) => results_section,
+        Some(_) => todo!(),
+        None => todo!(),
+    };
+
+    todo!();
+}
+
+fn run_tests() {
+    let tests_dir = dir_from_root("tests");
+
+    let tests = fs::read_dir(&tests_dir)
+        .expect("couldn't locate tests directory")
+        .map(|test| Ok::<_, io::Error>(tests_dir.join(test?.path())))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("failed to read test path");
+
+    let (sender, receiver) = mpsc::channel();
+
+    thread::scope(move |scope| {
+        scope.spawn(move || result_thread(receiver));
+
+        for test in tests {
+            scope.spawn({
+                let sender = sender.clone();
+                move || {
+                    let test_content = fs::read_to_string(&test).expect("TODO");
+
+                    let result = test_file(&test_content);
+
+                    sender.send((test, result)).expect("TODO");
+                }
+            });
+        }
+    });
+}
+
+fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
+    let mut stdin = io::stdin();
+    let mut one_char = [0; 16];
+
+    #[derive(Default)]
+    struct Results {
+        updated: usize,
+    }
+
+    let mut results = Results::default();
+
+    for (test, result) in receiver {
+        match result {
+            RunResult::Untested(test_result) => {
+                terminal::clear_and_reset_cursor();
+
+                let TestResult::Success { content, generated } = &test_result;
+
+                print!(
+                    "{}:
+    
+{}
+
+{}:
+
+{}
+
+Accept? (y/n)",
+                    terminal::underline("New test"),
+                    terminal::indented(content),
+                    terminal::underline("Generated"),
+                    terminal::indented(generated),
+                );
+
+                io::stdout().flush().expect("TODO");
+
+                let read_count = stdin.read(&mut one_char).expect("TODO");
+                if read_count != 2 {
+                    // How do we get here?
+                    todo!();
+                }
+
+                let accepted = match one_char[0] {
+                    b'y' | b'Y' => true,
+                    b'n' | b'N' => false,
+                    _ => todo!(),
+                };
+
+                if !accepted {
+                    todo!();
+                }
+
+                test_result.save(test);
+
+                results.updated += 1;
+            }
+            RunResult::Passing => todo!(),
+        }
+    }
+
+    terminal::clear_and_reset_cursor();
+    println!(
+        "Summary:
+    
+Updated: {}",
+        results.updated
+    )
+}
+
+fn main() {
+    let command = env::args().nth(1);
+
+    match command.as_deref() {
+        Some("test") => run_tests(),
+        Some(other) => eprintln!("Unknown command: {other}"),
+        None => eprintln!("Must provide command"),
+    }
+}
