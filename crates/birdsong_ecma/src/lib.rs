@@ -202,12 +202,22 @@ pub struct EcmaCallExpression {
 
 impl Display for EcmaCallExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "({})({})",
-            self.callee,
-            CommaSeparatedList(&self.arguments)
-        )
+        // Some calls require an extra pair of parentheses for disambiguating
+        //
+        // For example these two are different things:
+        // (x) => console.log(x)("hello")
+        // ((x) => console.log(x))("hello")
+        let needs_parens = matches!(self.callee, EcmaExpression::ArrowFunctionExpression(_));
+
+        if needs_parens {
+            write!(f, "({})", self.callee)?;
+        } else {
+            write!(f, "{}", self.callee)?;
+        }
+
+        write!(f, "({})", CommaSeparatedList(&self.arguments))?;
+
+        Ok(())
     }
 }
 
