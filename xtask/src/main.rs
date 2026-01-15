@@ -106,14 +106,6 @@ fn run_test(test_content: &str) -> TestResult {
         .spawn()
         .expect("failed to spawn child");
 
-    let deno_fmt = Command::new("deno")
-        .arg("fmt")
-        .arg("-")
-        .stdin(birdsong_compiler.stdout.take().unwrap())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("TODO");
-
     let mut stdin = birdsong_compiler.stdin.take().unwrap();
     thread::scope(move |scope| {
         scope.spawn(move || {
@@ -123,7 +115,23 @@ fn run_test(test_content: &str) -> TestResult {
         });
     });
 
-    let _ = birdsong_compiler.wait().expect("TODO");
+    let output = birdsong_compiler.wait_with_output().expect("TODO").stdout;
+
+    let mut deno_fmt = Command::new("deno")
+        .arg("fmt")
+        .arg("-")
+        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("TODO");
+
+    let mut stdin = deno_fmt.stdin.take().unwrap();
+    thread::scope(move |scope| {
+        scope.spawn(move || {
+            stdin.write_all(&output).expect("Failed to write to stdin");
+        });
+    });
+
     let output = deno_fmt.wait_with_output().expect("Failed to read stdout");
     let mut output = String::from_utf8(output.stdout).expect("birdsong stdout invalid utf8");
 
