@@ -100,13 +100,21 @@ Accept? (y/n)",
 fn run_test(test_content: &str) -> TestResult {
     let target = dir_from_root("target").join("debug/birdsong");
 
-    let mut child = Command::new(target)
+    let mut birdsong_compiler = Command::new(target)
         .stdout(Stdio::piped())
         .stdin(Stdio::piped())
         .spawn()
         .expect("failed to spawn child");
 
-    let mut stdin = child.stdin.take().unwrap();
+    let deno_fmt = Command::new("deno")
+        .arg("fmt")
+        .arg("-")
+        .stdin(birdsong_compiler.stdout.take().unwrap())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("TODO");
+
+    let mut stdin = birdsong_compiler.stdin.take().unwrap();
     thread::scope(move |scope| {
         scope.spawn(move || {
             stdin
@@ -115,7 +123,8 @@ fn run_test(test_content: &str) -> TestResult {
         });
     });
 
-    let output = child.wait_with_output().expect("Failed to read stdout");
+    let _ = birdsong_compiler.wait().expect("TODO");
+    let output = deno_fmt.wait_with_output().expect("Failed to read stdout");
     let mut output = String::from_utf8(output.stdout).expect("birdsong stdout invalid utf8");
 
     // trimming in place to save an allocation
