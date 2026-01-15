@@ -1,9 +1,9 @@
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use birdsong_ecma::{
-    EcmaArrowFunctionExpression, EcmaAst, EcmaCallExpression, EcmaExpression,
-    EcmaExpressionStatement, EcmaFormalParameters, EcmaIdentifierExpression, EcmaNumericLiteral,
-    EcmaReturnStatement, EcmaStatement,
+    EcmaArrowFunctionExpression, EcmaAst, EcmaCallExpression, EcmaDeclarationStatement,
+    EcmaDeclarationStatementKind, EcmaExpression, EcmaFormalParameters, EcmaIdentifierExpression,
+    EcmaNumericLiteral, EcmaReturnStatement, EcmaStatement,
 };
 use boxcar::Vec as ConcurrentVec;
 use lasso::{Spur, ThreadedRodeo};
@@ -210,6 +210,7 @@ pub struct Scope {
     _types: HashMap<InternedString, Ty>,
 
     visted_builtin_functions: Arc<ConcurrentVec<Func>>,
+    interner: Arc<ThreadedRodeo>,
 }
 
 impl Scope {
@@ -219,6 +220,7 @@ impl Scope {
             _types: HashMap::from([(interner.get_or_intern("int"), Ty::Int)]),
 
             visted_builtin_functions: Arc::new(ConcurrentVec::new()),
+            interner,
         }
     }
 
@@ -231,32 +233,18 @@ impl Scope {
     }
 }
 
-pub fn generate_ecma_from_test_function(
-    ast: Ast,
-    interner: Arc<ThreadedRodeo>,
-    env: Scope,
-) -> String {
-    let function = ast
-        .functions
-        .into_iter()
-        .find(|func| {
-            func.name
-                == interner
-                    .get("test")
-                    .expect("couldn't find test interned string in test")
-        })
-        .expect("couldn't find test function in test");
-
-    fn ecma_test_function_boilerplate(body: Vec<EcmaStatement>) -> EcmaStatement {
-        EcmaStatement::ExpressionStatement(Box::new(EcmaExpressionStatement {
-            expression: EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
-                callee: EcmaExpression::ArrowFunctionExpression(Box::new(
-                    EcmaArrowFunctionExpression {
-                        params: EcmaFormalParameters { items: Vec::new() },
-                        body,
+pub fn generate_ecma(ast: Ast, env: Scope) -> String {
+    fn generate_ecma_from_function(function: &Function, scope: &Scope) -> EcmaStatement {
+        EcmaStatement::DeclarationStatement(Box::new(EcmaDeclarationStatement {
+            kind: EcmaDeclarationStatementKind::Const,
+            name: Cow::Owned(scope.interner.resolve(&function.name).to_owned()),
+            value: EcmaExpression::ArrowFunctionExpression(Box::new(EcmaArrowFunctionExpression {
+                params: EcmaFormalParameters { items: Vec::new() },
+                body: vec![EcmaStatement::ReturnStatement(Box::new(
+                    EcmaReturnStatement {
+                        argument: Some(generate_ecma_from_expr(&function.body.last_expr, scope)),
                     },
-                )),
-                arguments: Vec::new(),
+                ))],
             })),
         }))
     }
@@ -308,20 +296,19 @@ pub fn generate_ecma_from_test_function(
         }
     }
 
-    let test_function_statement =
-        ecma_test_function_boilerplate(vec![EcmaStatement::ReturnStatement(Box::new(
-            EcmaReturnStatement {
-                argument: Some(generate_ecma_from_expr(&function.body.last_expr, &env)),
-            },
-        ))]);
+    let functions = ast
+        .functions
+        .iter()
+        .map(|function| generate_ecma_from_function(function, &env))
+        .collect::<Vec<_>>();
 
-    let mut body = Vec::with_capacity(env.visted_builtin_functions.count() + 1);
+    let mut body = Vec::with_capacity(env.visted_builtin_functions.count() + ast.functions.len());
     body.extend(
         env.visted_builtin_functions
             .iter()
             .map(|(_, func)| generate_ecma_builtin_function(func)),
     );
-    body.push(test_function_statement);
+    body.extend(functions);
 
     let ecma_ast = EcmaAst { body };
 
