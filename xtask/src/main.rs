@@ -24,11 +24,24 @@ where
         .expect("CARGO_MANIFEST_DIR env var is not what it was expected to be")
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum TestResult {
     Success { content: String, generated: String },
 }
 
 impl TestResult {
+    fn new(content: &str, result_section: &str) -> Self {
+        let generated = match result_section.split_once(GENERATED_SECTION_DELIMITED) {
+            Some(("\n", generated)) => generated.trim(),
+            _ => todo!(),
+        };
+
+        TestResult::Success {
+            content: content.to_owned(),
+            generated: generated.to_owned(),
+        }
+    }
+
     fn save<P>(&self, path: P)
     where
         P: AsRef<Path>,
@@ -103,7 +116,10 @@ fn run_test(test_content: &str) -> TestResult {
     });
 
     let output = child.wait_with_output().expect("Failed to read stdout");
-    let output = String::from_utf8(output.stdout).expect("birdsong stdout invalid utf8");
+    let mut output = String::from_utf8(output.stdout).expect("birdsong stdout invalid utf8");
+
+    // trimming in place to save an allocation
+    output.truncate(output.trim_end().len());
 
     TestResult::Success {
         content: test_content.to_owned(),
@@ -127,6 +143,13 @@ fn test_file(test_content: &str) -> RunResult {
         Some(_) => todo!(),
         None => todo!(),
     };
+
+    let old_result = TestResult::new(test_content, results_section);
+    let new_result = run_test(test_content);
+
+    if new_result == old_result {
+        return RunResult::Passing;
+    }
 
     todo!();
 }
@@ -182,6 +205,7 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
     #[derive(Default)]
     struct Results {
         updated: usize,
+        passing: usize,
     }
 
     let mut results = Results::default();
@@ -210,8 +234,11 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
                 test_result.save(test);
 
                 results.updated += 1;
+                results.passing += 1;
             }
-            RunResult::Passing => todo!(),
+            RunResult::Passing => {
+                results.passing += 1;
+            }
         }
     }
 
@@ -219,8 +246,8 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
     println!(
         "Summary:
     
-Updated: {}",
-        results.updated
+Passing: {} (updated: {}) [100%]",
+        results.passing, results.updated
     )
 }
 
