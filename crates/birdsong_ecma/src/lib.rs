@@ -107,7 +107,9 @@ pub enum EcmaStatement {
 impl Display for EcmaStatement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EcmaStatement::RawStatement(raw) => raw.fmt(f),
+            // This separates builtins, the main usecase for raw statements, from the rest of the
+            // code nicely
+            EcmaStatement::RawStatement(raw) => write!(f, "{raw}\n\n"),
             EcmaStatement::ExpressionStatement(ecma_expression_statement) => {
                 ecma_expression_statement.fmt(f)
             }
