@@ -2,7 +2,7 @@ mod terminal;
 
 use std::{
     env, fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -139,8 +139,23 @@ fn run_tests() {
 }
 
 fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
-    let mut stdin = io::stdin();
-    let mut one_char = [0; 16];
+    let (stdin_sender, stdin_receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let stdin = io::stdin();
+
+        let mut buf = String::with_capacity(16);
+
+        while stdin.read_line(&mut buf).is_ok() {
+            let Ok(_) = stdin_sender.send(match buf.as_str().trim() {
+                "y" | "Y" => true,
+                "n" | "N" => false,
+                _ => todo!(),
+            }) else {
+                // The receiver end closed, we can shut down the thread now
+                break;
+            };
+        }
+    });
 
     #[derive(Default)]
     struct Results {
@@ -174,16 +189,12 @@ Accept? (y/n)",
 
                 io::stdout().flush().expect("TODO");
 
-                let read_count = stdin.read(&mut one_char).expect("TODO");
-                if read_count != 2 {
-                    // How do we get here?
-                    todo!();
-                }
-
-                let accepted = match one_char[0] {
-                    b'y' | b'Y' => true,
-                    b'n' | b'N' => false,
-                    _ => todo!(),
+                let accepted = loop {
+                    match stdin_receiver.try_recv() {
+                        Ok(accepted) => break accepted,
+                        Err(mpsc::TryRecvError::Empty) => continue,
+                        Err(mpsc::TryRecvError::Disconnected) => todo!(),
+                    }
                 };
 
                 if !accepted {
