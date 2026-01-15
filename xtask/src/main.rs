@@ -1,7 +1,7 @@
 mod terminal;
 
 use std::{
-    env, fs,
+    env, fmt, fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -58,6 +58,28 @@ impl TestResult {
             .as_bytes(),
         )
         .expect("TODO");
+    }
+}
+
+impl fmt::Display for TestResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TestResult::Success { content, generated } => {
+                write!(
+                    f,
+                    "{}
+
+{}:
+
+{}
+
+Accept? (y/n)",
+                    terminal::indented(content),
+                    terminal::underline("Generated"),
+                    terminal::indented(generated),
+                )
+            }
+        }
     }
 }
 
@@ -169,25 +191,9 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
             RunResult::Untested(test_result) => {
                 terminal::clear_and_reset_cursor();
 
-                let TestResult::Success { content, generated } = &test_result;
-
-                print!(
-                    "{}:
-    
-{}
-
-{}:
-
-{}
-
-Accept? (y/n)",
-                    terminal::underline("New test"),
-                    terminal::indented(content),
-                    terminal::underline("Generated"),
-                    terminal::indented(generated),
-                );
-
-                io::stdout().flush().expect("TODO");
+                println!("{}:\n", terminal::underline("New test"));
+                print!("{test_result}");
+                io::stdout().flush().unwrap();
 
                 let accepted = loop {
                     match stdin_receiver.try_recv() {
