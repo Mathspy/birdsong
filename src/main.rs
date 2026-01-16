@@ -3,7 +3,8 @@ use std::{
     sync::Arc,
 };
 
-use birdsong::{Scope, generate_ecma, lex, parse};
+use birdsong::{Lexer, Scope, generate_ecma, parse};
+use lasso::ThreadedRodeo;
 
 fn main() {
     let mut buffer = String::new();
@@ -11,9 +12,15 @@ fn main() {
         .read_to_string(&mut buffer)
         .expect("reading from stdin should terminate");
 
-    let tokens = lex(&buffer);
-    let interner = Arc::clone(&tokens.extras);
-    let tokens = tokens.collect::<Result<Vec<_>, _>>().unwrap();
+    let interner = Arc::new(ThreadedRodeo::new());
+    let lexer = Lexer::new(&buffer, Arc::clone(&interner));
+    // TODO: we need to handle spans proper
+    let tokens = lexer
+        .lex()
+        .unwrap()
+        .into_iter()
+        .map(|(token, _)| token)
+        .collect::<Vec<_>>();
     let ast = parse(tokens).unwrap();
 
     println!("{}", generate_ecma(ast, Scope::new(interner)));

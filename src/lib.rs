@@ -7,13 +7,35 @@ use birdsong_ecma::{
 };
 use boxcar::Vec as ConcurrentVec;
 use lasso::{Spur, ThreadedRodeo};
-use logos::{Lexer, Logos};
+use logos::{Logos, SpannedIter};
 
 type InternedString = Spur;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    start: usize,
+    end: usize,
+}
+
+impl Span {
+    pub fn new(start: usize, end: usize) -> Self {
+        Span { start, end }
+    }
+}
+
+impl From<std::ops::Range<usize>> for Span {
+    fn from(value: std::ops::Range<usize>) -> Self {
+        Self {
+            start: value.start,
+            end: value.end,
+        }
+    }
+}
 
 #[derive(Logos, Debug, PartialEq, Eq, Hash, Clone)]
 #[logos(skip r"[ \t\n]+")]
 #[logos(extras = Arc<ThreadedRodeo>)]
+#[logos(error(char, |lexer| lexer.slice().chars().next().unwrap()))]
 pub enum Token {
     #[token("fn")]
     Fn,
@@ -45,8 +67,56 @@ pub enum Token {
     Ident(InternedString),
 }
 
-pub fn lex(program: &str) -> Lexer<'_, Token> {
-    Token::lexer(program)
+#[derive(Debug, PartialEq)]
+pub struct LexError {
+    unexpected: char,
+    span: Span,
+}
+
+pub struct Lexer<'a> {
+    inner: SpannedIter<'a, Token>,
+}
+
+impl<'a> Lexer<'a> {
+    pub fn new(source: &'a str, interner: Arc<ThreadedRodeo>) -> Lexer<'a> {
+        Self {
+            inner: Token::lexer_with_extras(source, interner).spanned(),
+        }
+    }
+
+    /// If there are no errors returns the tokens and their span otherwise returns all lexing errors
+    /// in the source file
+    pub fn lex(self) -> Result<Vec<(Token, Span)>, Vec<LexError>> {
+        let mut output = Ok(Vec::new());
+
+        for (result, range) in self.inner {
+            match (result, &mut output) {
+                (Ok(token), Ok(output)) => {
+                    output.push((token, Span::from(range)));
+                }
+                (Ok(_), Err(_)) => {
+                    // ignore valid token if we have already switched to error mode
+                }
+                (Err(character), output @ Ok(_)) => {
+                    let _ = std::mem::replace(
+                        output,
+                        Err(vec![LexError {
+                            unexpected: character,
+                            span: Span::from(range),
+                        }]),
+                    );
+                }
+                (Err(character), Err(output)) => {
+                    output.push(LexError {
+                        unexpected: character,
+                        span: Span::from(range),
+                    });
+                }
+            }
+        }
+
+        output
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -319,37 +389,65 @@ mod tests {
 
     use lasso::ThreadedRodeo;
 
-    use super::{Ast, Expr, Function, FunctionBody, FunctionCallExpr, Token, lex, parse};
+    use super::{
+        Ast, Expr, Function, FunctionBody, FunctionCallExpr, LexError, Lexer, Span, Token, parse,
+    };
 
     pub const PROGRAM_1: &str = "
-    fn test() -> int {
-        add(4, 5)
-    }
-";
+fn test() -> int {
+    add(4, 5)
+}
+    ";
+
+    pub const BAD_PROGRAM_1: &str = "
+fn test() --> int {
+    add(4, 5)
+}
+    ";
 
     #[test]
     fn lexing_genesis() {
-        let tokens = lex(PROGRAM_1);
-        let interner = Arc::clone(&tokens.extras);
+        let interner = Arc::new(ThreadedRodeo::new());
+        let lexer = Lexer::new(PROGRAM_1.trim(), Arc::clone(&interner));
 
         assert_eq!(
-            tokens.collect::<Result<Vec<_>, _>>(),
+            lexer.lex(),
             Ok(vec![
-                Token::Fn,
-                Token::Ident(interner.get("test").unwrap()),
-                Token::ParenOpen,
-                Token::ParenClose,
-                Token::Arrow,
-                Token::Ident(interner.get("int").unwrap()),
-                Token::BraceOpen,
-                Token::Ident(interner.get("add").unwrap()),
-                Token::ParenOpen,
-                Token::Int(4),
-                Token::Comma,
-                Token::Int(5),
-                Token::ParenClose,
-                Token::BraceClose,
+                (Token::Fn, Span::new(0, 2)),
+                (Token::Ident(interner.get("test").unwrap()), Span::new(3, 7)),
+                (Token::ParenOpen, Span::new(7, 8)),
+                (Token::ParenClose, Span::new(8, 9)),
+                (Token::Arrow, Span::new(10, 12)),
+                (
+                    Token::Ident(interner.get("int").unwrap()),
+                    Span::new(13, 16)
+                ),
+                (Token::BraceOpen, Span::new(17, 18)),
+                (
+                    Token::Ident(interner.get("add").unwrap()),
+                    Span::new(23, 26)
+                ),
+                (Token::ParenOpen, Span::new(26, 27)),
+                (Token::Int(4), Span::new(27, 28)),
+                (Token::Comma, Span::new(28, 29)),
+                (Token::Int(5), Span::new(30, 31)),
+                (Token::ParenClose, Span::new(31, 32)),
+                (Token::BraceClose, Span::new(33, 34)),
             ])
+        );
+    }
+
+    #[test]
+    fn lexing_false_genesis_1() {
+        let interner = Arc::new(ThreadedRodeo::new());
+        let lexer = Lexer::new(BAD_PROGRAM_1.trim(), Arc::clone(&interner));
+
+        assert_eq!(
+            lexer.lex(),
+            Err(vec![LexError {
+                unexpected: '-',
+                span: Span::new(10, 11),
+            }])
         );
     }
 
