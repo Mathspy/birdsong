@@ -7,6 +7,7 @@ use std::{
     process::{Command, Stdio},
     sync::mpsc,
     thread,
+    time::Instant,
 };
 
 const RESULTS_SECTION_DELIMITER: &str = "----------------------------------------";
@@ -247,6 +248,7 @@ fn test_file(test_content: &str) -> RunResult {
 }
 
 fn run_tests() {
+    let test_runner_start_time = Instant::now();
     let tests_dir = dir_from_root("tests");
 
     let tests = fs::read_dir(&tests_dir)
@@ -297,8 +299,10 @@ fn run_tests() {
         );
     }
 
+    let test_run_time = test_runner_start_time.elapsed();
+
     terminal::clear_and_reset_cursor();
-    println!("{results}");
+    println!("{results}\n\nin {:.3}s", test_run_time.as_secs_f32());
 }
 
 #[derive(Default)]
