@@ -218,6 +218,7 @@ fn run_test(test_content: &str) -> TestResult {
     }
 }
 
+#[derive(Debug)]
 enum RunResult {
     Untested(TestResult),
     Passing,
@@ -256,25 +257,71 @@ fn run_tests() {
 
     let (sender, receiver) = mpsc::channel();
 
-    thread::scope(move |scope| {
-        scope.spawn(move || result_thread(receiver));
+    let total_test_count = tests.len();
 
+    let results = thread::scope(move |scope| {
+        let results = scope.spawn(move || result_thread(receiver));
+
+        // This is a way for us to move the sender into the thread and still have directly access to
+        // it. Without this line below we wouldn't be able to drop it as it would be stored on the
+        // callback object no direct access.
+        let sender = sender;
         for test in tests {
-            scope.spawn({
-                let sender = sender.clone();
-                move || {
-                    let test_content = fs::read_to_string(&test).expect("TODO");
+            let sender = sender.clone();
 
-                    let result = test_file(&test_content);
+            scope.spawn(move || {
+                let test_content = fs::read_to_string(&test).expect("TODO");
 
-                    sender.send((test, result)).expect("TODO");
-                }
+                let result = test_file(&test_content);
+
+                sender.send((test, result)).expect("TODO");
             });
         }
-    });
+
+        // We have to drop sender here otherwise the results thread will never be notified that the
+        // last sender was shutdown
+        drop(sender);
+
+        results.join()
+    })
+    .expect("TODO");
+
+    if results.passing != total_test_count {
+        // If any of the test threads panic, the above scoped thread spawner would also panic
+        // because we don't join on any of those threads, this is fine for now, those threads should
+        // NOT panic and if they are then we really should be fixing them
+        unreachable!(
+            "One of the test threads panicked. Test threads should never panic.
+
+            Why did it panic? Let's handle that and if we can't we have to implement this"
+        );
+    }
+
+    terminal::clear_and_reset_cursor();
+    println!("{results}");
 }
 
-fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
+#[derive(Default)]
+#[must_use]
+struct ResultsSummary {
+    /// Sub-count of passing that represents an update the user accepted
+    updated: usize,
+    passing: usize,
+}
+
+impl fmt::Display for ResultsSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Summary:
+
+    Passing: {} (updated: {}) [100%]",
+            self.passing, self.updated
+        )
+    }
+}
+
+fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSummary {
     let (stdin_sender, stdin_receiver) = mpsc::channel();
     thread::spawn(move || {
         let stdin = io::stdin();
@@ -293,13 +340,7 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
         }
     });
 
-    #[derive(Default)]
-    struct Results {
-        updated: usize,
-        passing: usize,
-    }
-
-    let mut results = Results::default();
+    let mut results = ResultsSummary::default();
 
     for (test, result) in receiver {
         match result {
@@ -330,13 +371,7 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
         }
     }
 
-    terminal::clear_and_reset_cursor();
-    println!(
-        "Summary:
-    
-Passing: {} (updated: {}) [100%]",
-        results.passing, results.updated
-    )
+    results
 }
 
 fn main() {
