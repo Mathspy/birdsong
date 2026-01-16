@@ -11,6 +11,20 @@ use std::{
 
 const RESULTS_SECTION_DELIMITER: &str = "----------------------------------------";
 const GENERATED_SECTION_DELIMITED: &str = "---------------GENERATED----------------";
+const OUTPUT_SECTION_DELIMITED: &str = "---------------OUTPUT-------------------";
+
+/// The orchestrator is an essential piece of running and testing Birdsong applications. The
+/// language has no capability of causing any side effects. However, this language isn't purely
+/// for embedded applications only. For example you SHOULD be able to build a fully fledged self
+/// contained frontend application with Birdsong. But no useful application, including a web
+/// application can exist without side effects. Orchestrator are how we solve this inconsistency. A
+/// few effects can be handled by each "target" and when those effects are emitted from main() the
+/// compiled output wraps main in an orchestrator that knows how to handle those effects.
+///
+/// Orchestrators are also necessary to communicate between the host language/application and
+/// Birdsong. In the case of tests, we use them to get information out of the test as can be seen
+/// below
+const ECMA_ORCHESTRATOR: &str = "(() => console.log(test()))();";
 
 fn dir_from_root<P>(dir: P) -> PathBuf
 where
@@ -26,19 +40,28 @@ where
 
 #[derive(Debug, PartialEq, Eq)]
 enum TestResult {
-    Success { content: String, generated: String },
+    Success {
+        content: String,
+        generated: String,
+        output: String,
+    },
 }
 
 impl TestResult {
     fn new(content: &str, result_section: &str) -> Self {
-        let generated = match result_section.split_once(GENERATED_SECTION_DELIMITED) {
-            Some(("\n", generated)) => generated.trim(),
+        let generated_and_output = match result_section.split_once(GENERATED_SECTION_DELIMITED) {
+            Some(("\n", generated_and_output)) => generated_and_output.trim(),
+            _ => todo!(),
+        };
+        let (generated, output) = match generated_and_output.split_once(OUTPUT_SECTION_DELIMITED) {
+            Some((generated, output)) => (generated.trim(), output.trim()),
             _ => todo!(),
         };
 
         TestResult::Success {
             content: content.to_owned(),
             generated: generated.to_owned(),
+            output: output.to_owned(),
         }
     }
 
@@ -46,7 +69,11 @@ impl TestResult {
     where
         P: AsRef<Path>,
     {
-        let TestResult::Success { content, generated } = self;
+        let TestResult::Success {
+            content,
+            generated,
+            output,
+        } = self;
 
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -61,11 +88,15 @@ impl TestResult {
 {}
 {}
 {}
+{}
+{}
 ",
                 content.trim(),
                 RESULTS_SECTION_DELIMITER,
                 GENERATED_SECTION_DELIMITED,
                 generated.trim(),
+                OUTPUT_SECTION_DELIMITED,
+                output.trim(),
                 RESULTS_SECTION_DELIMITER
             )
             .as_bytes(),
@@ -77,10 +108,18 @@ impl TestResult {
 impl fmt::Display for TestResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TestResult::Success { content, generated } => {
+            TestResult::Success {
+                content,
+                generated,
+                output,
+            } => {
                 write!(
                     f,
                     "{}
+
+{}:
+
+{}
 
 {}:
 
@@ -90,6 +129,8 @@ Accept? (y/n)",
                     terminal::indented(content),
                     terminal::underline("Generated"),
                     terminal::indented(generated),
+                    terminal::underline("Output"),
+                    terminal::indented(output),
                 )
             }
         }
@@ -115,7 +156,35 @@ fn run_test(test_content: &str) -> TestResult {
         });
     });
 
-    let output = birdsong_compiler.wait_with_output().expect("TODO").stdout;
+    let compiler_output = birdsong_compiler.wait_with_output().expect("TODO").stdout;
+
+    let mut run_test = Command::new("deno")
+        .arg("run")
+        .arg("-")
+        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("TODO");
+
+    let mut stdin = run_test.stdin.take().unwrap();
+    thread::scope({
+        let compiler_output = compiler_output.as_slice();
+        move |scope| {
+            scope.spawn(move || {
+                stdin
+                    .write_all(compiler_output)
+                    .expect("Failed to write to stdin");
+
+                stdin
+                    .write_all(ECMA_ORCHESTRATOR.as_bytes())
+                    .expect("Failed to write to stdin");
+            });
+        }
+    });
+
+    let run_output = run_test.wait_with_output().expect("Failed to read stdout");
+    let mut run_output =
+        String::from_utf8(run_output.stdout).expect("birdsong stdout invalid utf8");
 
     let mut deno_fmt = Command::new("deno")
         .arg("fmt")
@@ -128,19 +197,24 @@ fn run_test(test_content: &str) -> TestResult {
     let mut stdin = deno_fmt.stdin.take().unwrap();
     thread::scope(move |scope| {
         scope.spawn(move || {
-            stdin.write_all(&output).expect("Failed to write to stdin");
+            stdin
+                .write_all(&compiler_output)
+                .expect("Failed to write to stdin");
         });
     });
 
-    let output = deno_fmt.wait_with_output().expect("Failed to read stdout");
-    let mut output = String::from_utf8(output.stdout).expect("birdsong stdout invalid utf8");
+    let format_output = deno_fmt.wait_with_output().expect("Failed to read stdout");
+    let mut format_output =
+        String::from_utf8(format_output.stdout).expect("birdsong stdout invalid utf8");
 
     // trimming in place to save an allocation
-    output.truncate(output.trim_end().len());
+    format_output.truncate(format_output.trim_end().len());
+    run_output.truncate(run_output.trim_end().len());
 
     TestResult::Success {
         content: test_content.to_owned(),
-        generated: output,
+        generated: format_output,
+        output: run_output,
     }
 }
 
