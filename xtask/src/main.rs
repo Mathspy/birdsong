@@ -310,12 +310,9 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) {
                 print!("{test_result}");
                 io::stdout().flush().unwrap();
 
-                let accepted = loop {
-                    match stdin_receiver.try_recv() {
-                        Ok(accepted) => break accepted,
-                        Err(mpsc::TryRecvError::Empty) => continue,
-                        Err(mpsc::TryRecvError::Disconnected) => todo!(),
-                    }
+                let accepted = match stdin_receiver.recv() {
+                    Ok(accepted) => accepted,
+                    Err(mpsc::RecvError) => todo!(),
                 };
 
                 if !accepted {
