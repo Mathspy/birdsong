@@ -7,13 +7,7 @@ use birdsong_ecma::{
 };
 use boxcar::Vec as ConcurrentVec;
 use lasso::{Spur, ThreadedRodeo};
-use logos::Logos;
-
-pub const PROGRAM_1: &str = "
-    fn test() -> int {
-        add(4, 5)
-    }
-";
+use logos::{Lexer, Logos};
 
 type InternedString = Spur;
 
@@ -49,6 +43,10 @@ pub enum Token {
     /// https://doc.rust-lang.org/beta/reference/identifiers.html
     #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*", |lex| lex.extras.get_or_intern(lex.slice()))]
     Ident(InternedString),
+}
+
+pub fn lex(program: &str) -> Lexer<'_, Token> {
+    Token::lexer(program)
 }
 
 #[derive(Debug, PartialEq)]
@@ -320,13 +318,18 @@ mod tests {
     use std::sync::Arc;
 
     use lasso::ThreadedRodeo;
-    use logos::Logos;
 
-    use super::{Ast, Expr, Function, FunctionBody, FunctionCallExpr, PROGRAM_1, Token, parse};
+    use super::{Ast, Expr, Function, FunctionBody, FunctionCallExpr, Token, lex, parse};
+
+    pub const PROGRAM_1: &str = "
+    fn test() -> int {
+        add(4, 5)
+    }
+";
 
     #[test]
     fn lexing_genesis() {
-        let tokens = Token::lexer_with_extras(PROGRAM_1, Arc::new(ThreadedRodeo::new()));
+        let tokens = lex(PROGRAM_1);
         let interner = Arc::clone(&tokens.extras);
 
         assert_eq!(

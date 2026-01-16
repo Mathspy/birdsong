@@ -3,9 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use birdsong::{Scope, Token, generate_ecma, parse};
-use lasso::ThreadedRodeo;
-use logos::Logos;
+use birdsong::{Scope, generate_ecma, lex, parse};
 
 fn main() {
     let mut buffer = String::new();
@@ -13,7 +11,7 @@ fn main() {
         .read_to_string(&mut buffer)
         .expect("reading from stdin should terminate");
 
-    let tokens = Token::lexer_with_extras(&buffer, Arc::new(ThreadedRodeo::new()));
+    let tokens = lex(&buffer);
     let interner = Arc::clone(&tokens.extras);
     let tokens = tokens.collect::<Result<Vec<_>, _>>().unwrap();
     let ast = parse(tokens).unwrap();
