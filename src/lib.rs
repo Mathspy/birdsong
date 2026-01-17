@@ -383,6 +383,21 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
     format!("{ecma_ast}")
 }
 
+pub fn compile_to_ecma(source: &str) -> String {
+    let interner = Arc::new(ThreadedRodeo::new());
+    let lexer = Lexer::new(source, Arc::clone(&interner));
+    // TODO: we need to handle spans proper
+    let tokens = lexer
+        .lex()
+        .unwrap()
+        .into_iter()
+        .map(|(token, _)| token)
+        .collect::<Vec<_>>();
+    let ast = parse(tokens).unwrap();
+
+    generate_ecma(ast, Scope::new(interner))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
