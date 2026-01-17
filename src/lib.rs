@@ -268,7 +268,7 @@ enum Func {
     Add,
 }
 
-/// Currently includes built in functions only
+/// Currently includes built in types only
 enum Ty {
     Int,
 }
