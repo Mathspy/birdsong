@@ -8,6 +8,7 @@ use birdsong_ecma::{
 use boxcar::Vec as ConcurrentVec;
 use lasso::{Spur, ThreadedRodeo};
 use logos::{Logos, SpannedIter};
+use miette::Diagnostic;
 
 type InternedString = Spur;
 
@@ -21,6 +22,10 @@ impl Span {
     pub fn new(start: usize, end: usize) -> Self {
         Span { start, end }
     }
+
+    pub fn out_of_bound() -> Self {
+        Span::new(0, 0)
+    }
 }
 
 impl From<std::ops::Range<usize>> for Span {
@@ -32,7 +37,13 @@ impl From<std::ops::Range<usize>> for Span {
     }
 }
 
-#[derive(Logos, Debug, PartialEq, Eq, Hash, Clone)]
+impl From<Span> for miette::SourceSpan {
+    fn from(value: Span) -> Self {
+        Self::new(value.start.into(), value.end - value.start)
+    }
+}
+
+#[derive(Logos, Debug, PartialEq, Eq, Hash, Clone, Copy)]
 #[logos(skip r"[ \t\n]+")]
 #[logos(extras = Arc<ThreadedRodeo>)]
 #[logos(error(char, |lexer| lexer.slice().chars().next().unwrap()))]
@@ -66,10 +77,31 @@ pub enum Token {
     #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*", |lex| lex.extras.get_or_intern(lex.slice()))]
     Ident(InternedString),
 
+    /// Represents the end of the input
+    Eof,
+
     /// Any unrecognized character will be lexed individually here and then we keep going
     ///
     /// This allows us to treat lex errors as a type of parse error in the next stage of compilation
     Unexpected(char),
+}
+
+impl fmt::Display for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Token::Fn => f.write_str("`fn`"),
+            Token::Arrow => f.write_str("`->`"),
+            Token::BraceOpen => f.write_str("`{`"),
+            Token::BraceClose => f.write_str("`}`"),
+            Token::ParenOpen => f.write_str("`(`"),
+            Token::ParenClose => f.write_str("`)`"),
+            Token::Comma => f.write_str("`,`"),
+            Token::Unexpected(char) => write!(f, "`{char}`"),
+            Token::Int(_) => f.write_str("integer literal"),
+            Token::Ident(_) => f.write_str("identity"),
+            Token::Eof => f.write_str("end of input"),
+        }
+    }
 }
 
 pub struct Lexer<'a> {
@@ -137,51 +169,197 @@ pub struct Ast {
     pub span: Span,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum AstType {
+    Identifier,
+    Expression,
+}
+
+impl AstType {
+    fn str_repr(&self) -> &'static str {
+        match self {
+            AstType::Identifier => "identifier",
+            AstType::Expression => "expression",
+        }
+    }
+}
+
 #[derive(Debug)]
-pub struct ParseError;
+pub enum ParseErrorKind {
+    UnexpectedToken {
+        found: Token,
+        span: Span,
+        expected: Cow<'static, [Token]>,
+        expected_string: String,
+    },
+    ExpectedAstType {
+        found: Token,
+        span: Span,
+        expected: AstType,
+        expected_string: String,
+    },
+}
+
+impl ParseErrorKind {
+    fn unexpected_token<T: Into<Cow<'static, [Token]>>>(
+        (found, span): (Token, Span),
+        expected: T,
+    ) -> Self {
+        use fmt::Write;
+
+        let expected = expected.into();
+        let mut expected_string = String::new();
+
+        match expected.len() {
+            0 => unreachable!("there should never be no expected tokens in an expected error"),
+            1 => {
+                let _ = write!(expected_string, "expected {}", expected[0]);
+            }
+            len => {
+                let last = len - 1;
+                let _ = write!(expected_string, "expected one of",);
+                for (index, token) in expected.iter().enumerate() {
+                    let _ = write!(expected_string, "{token}");
+
+                    if index > 0 {
+                        let _ = write!(expected_string, ", ");
+
+                        if index == last {
+                            let _ = write!(expected_string, "or ");
+                        }
+                    }
+                }
+            }
+        }
+
+        ParseErrorKind::UnexpectedToken {
+            found,
+            span,
+            expected,
+            expected_string,
+        }
+    }
+
+    fn expected_ast((found, span): (Token, Span), expected: AstType) -> Self {
+        ParseErrorKind::ExpectedAstType {
+            found,
+            span,
+            expected,
+            expected_string: format!("expected {}", expected.str_repr()),
+        }
+    }
+}
+
+impl fmt::Display for ParseErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParseErrorKind::UnexpectedToken {
+                found,
+                expected_string,
+                ..
+            } => {
+                write!(f, "{expected_string} but found {found}")
+            }
+            ParseErrorKind::ExpectedAstType {
+                found,
+                expected_string,
+                ..
+            } => {
+                write!(f, "{expected_string} but found {found}")
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ParseError {
+    source: String,
+    kind: ParseErrorKind,
+}
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ParseError")
+        self.kind.fmt(f)
     }
 }
 impl std::error::Error for ParseError {}
-
-pub fn parse(tokens: Vec<(Token, Span)>) -> Result<Ast, ParseError> {
-    struct ParserError<'a> {
-        _tokens: &'a [(Token, Span)],
+impl Diagnostic for ParseError {
+    fn source_code(&self) -> Option<&dyn miette::SourceCode> {
+        Some(&self.source)
     }
-    type ParserResult<'a, T> = Result<(&'a [(Token, Span)], T), ParserError<'a>>;
 
-    impl<'a> ParserError<'a> {
-        fn err<T>(tokens: &'a [(Token, Span)]) -> Result<T, Self> {
-            Err(ParserError { _tokens: tokens })
+    fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+        match &self.kind {
+            ParseErrorKind::UnexpectedToken {
+                span,
+                expected_string,
+                ..
+            } => Some(Box::new(std::iter::once(
+                miette::LabeledSpan::new_primary_with_span(Some(expected_string.clone()), *span),
+            ))),
+            ParseErrorKind::ExpectedAstType {
+                span,
+                expected_string,
+                ..
+            } => Some(Box::new(std::iter::once(
+                miette::LabeledSpan::new_primary_with_span(Some(expected_string.clone()), *span),
+            ))),
+        }
+    }
+}
+
+pub fn parse(tokens: Vec<(Token, Span)>) -> Result<Ast, ParseErrorKind> {
+    type ParserResult<'a, T> = Result<(&'a [(Token, Span)], T), ParseErrorKind>;
+
+    struct EatError {
+        found: Token,
+        span: Span,
+        expected: Token,
+    }
+
+    impl From<EatError> for ParseErrorKind {
+        fn from(value: EatError) -> Self {
+            ParseErrorKind::unexpected_token((value.found, value.span), vec![value.expected])
         }
     }
 
-    impl<'a> From<ParserError<'a>> for ParseError {
-        fn from(_: ParserError) -> Self {
-            ParseError
-        }
-    }
+    type EatResult<'a, T> = Result<(&'a [(Token, Span)], T), EatError>;
 
     fn eat_token_match_type(
-        tokens: &[(Token, Span)],
+        tokens: &'_ [(Token, Span)],
         token_type: Token,
-    ) -> ParserResult<'_, (&Token, &Span)> {
+    ) -> EatResult<'_, (&'_ Token, &'_ Span)> {
         match tokens.split_first() {
             Some(((token, span), new_tokens))
                 if std::mem::discriminant(token) == std::mem::discriminant(&token_type) =>
             {
                 Ok((new_tokens, (token, span)))
             }
-            Some(_) | None => ParserError::err(tokens),
+            Some(((token, span), _)) => Err(EatError {
+                found: *token,
+                span: *span,
+                expected: token_type,
+            }),
+            None => Err(EatError {
+                found: Token::Eof,
+                span: Span::out_of_bound(),
+                expected: token_type,
+            }),
         }
     }
 
-    fn eat_identifier(tokens: &[(Token, Span)]) -> ParserResult<'_, InternedString> {
+    fn eat_identifier(tokens: &'_ [(Token, Span)]) -> EatResult<'_, InternedString> {
         match tokens.split_first() {
             Some(((Token::Ident(ident), _), new_tokens)) => Ok((new_tokens, *ident)),
-            Some(_) | None => ParserError::err(tokens),
+            Some(((token, span), _)) => Err(EatError {
+                found: *token,
+                span: *span,
+                expected: Token::Ident(InternedString::default()),
+            }),
+            None => Err(EatError {
+                found: Token::Eof,
+                span: Span::out_of_bound(),
+                expected: Token::Ident(InternedString::default()),
+            }),
         }
     }
 
@@ -195,7 +373,15 @@ pub fn parse(tokens: Vec<(Token, Span)>) -> Result<Ast, ParseError> {
                 }),
             )),
             Some(((Token::Ident(ident), Span { start, .. }), tokens)) => {
-                let (tokens, _) = eat_token_match_type(tokens, Token::ParenOpen)?;
+                let (tokens, _) = match eat_token_match_type(tokens, Token::ParenOpen) {
+                    Ok(output) => output,
+                    Err(EatError { found, span, .. }) => {
+                        return Err(ParseErrorKind::expected_ast(
+                            (found, span),
+                            AstType::Identifier,
+                        ));
+                    }
+                };
 
                 let mut args = Vec::new();
                 let mut tokens = tokens;
@@ -220,7 +406,18 @@ pub fn parse(tokens: Vec<(Token, Span)>) -> Result<Ast, ParseError> {
                             tokens = new_tokens;
                             break *end;
                         }
-                        _ => return ParserError::err(new_tokens),
+                        Some(((other, span), _)) => {
+                            return Err(ParseErrorKind::unexpected_token(
+                                (*other, *span),
+                                &[Token::Comma, Token::ParenClose],
+                            ));
+                        }
+                        None => {
+                            return Err(ParseErrorKind::unexpected_token(
+                                (Token::Eof, Span::out_of_bound()),
+                                &[Token::Comma, Token::ParenClose],
+                            ));
+                        }
                     }
                 };
 
@@ -233,7 +430,14 @@ pub fn parse(tokens: Vec<(Token, Span)>) -> Result<Ast, ParseError> {
                     }),
                 ))
             }
-            _ => ParserError::err(tokens),
+            Some(((other, span), _)) => Err(ParseErrorKind::expected_ast(
+                (*other, *span),
+                AstType::Expression,
+            )),
+            None => Err(ParseErrorKind::expected_ast(
+                (Token::Eof, Span::out_of_bound()),
+                AstType::Expression,
+            )),
         }
     }
 
@@ -410,13 +614,16 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
     format!("{ecma_ast}")
 }
 
-pub fn compile_to_ecma(source: &str) -> String {
+pub fn compile_to_ecma(source: &str) -> miette::Result<String> {
     let interner = Arc::new(ThreadedRodeo::new());
     let lexer = Lexer::new(source, Arc::clone(&interner));
     let tokens = lexer.lex();
-    let ast = parse(tokens).unwrap();
+    let ast = parse(tokens).map_err(|kind| ParseError {
+        source: source.to_owned(),
+        kind,
+    })?;
 
-    generate_ecma(ast, Scope::new(interner))
+    Ok(generate_ecma(ast, Scope::new(interner)))
 }
 
 #[cfg(test)]
