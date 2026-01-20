@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, fmt, sync::Arc};
 
 use birdsong_ecma::{
     EcmaArrowFunctionExpression, EcmaAst, EcmaCallExpression, EcmaDeclarationStatement,
@@ -65,12 +65,11 @@ pub enum Token {
     /// https://doc.rust-lang.org/beta/reference/identifiers.html
     #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*", |lex| lex.extras.get_or_intern(lex.slice()))]
     Ident(InternedString),
-}
 
-#[derive(Debug, PartialEq)]
-pub struct LexError {
-    unexpected: char,
-    span: Span,
+    /// Any unrecognized character will be lexed individually here and then we keep going
+    ///
+    /// This allows us to treat lex errors as a type of parse error in the next stage of compilation
+    Unexpected(char),
 }
 
 pub struct Lexer<'a> {
@@ -84,56 +83,42 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// If there are no errors returns the tokens and their span otherwise returns all lexing errors
-    /// in the source file
-    pub fn lex(self) -> Result<Vec<(Token, Span)>, Vec<LexError>> {
-        let mut output = Ok(Vec::new());
-
-        for (result, range) in self.inner {
-            match (result, &mut output) {
-                (Ok(token), Ok(output)) => {
-                    output.push((token, Span::from(range)));
-                }
-                (Ok(_), Err(_)) => {
-                    // ignore valid token if we have already switched to error mode
-                }
-                (Err(character), output @ Ok(_)) => {
-                    let _ = std::mem::replace(
-                        output,
-                        Err(vec![LexError {
-                            unexpected: character,
-                            span: Span::from(range),
-                        }]),
-                    );
-                }
-                (Err(character), Err(output)) => {
-                    output.push(LexError {
-                        unexpected: character,
-                        span: Span::from(range),
-                    });
-                }
-            }
-        }
-
-        output
+    pub fn lex(self) -> Vec<(Token, Span)> {
+        self.inner
+            .map(|(result, range)| match result {
+                Ok(token) => (token, Span::from(range)),
+                Err(unexpected) => (Token::Unexpected(unexpected), Span::from(range)),
+            })
+            .collect()
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct IntLitExpr {
+    pub value: i64,
+
+    pub span: Span,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct FunctionCallExpr {
     pub name: InternedString,
     pub args: Vec<Expr>,
+
+    pub span: Span,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Expr {
-    IntLit(i64),
+    IntLit(IntLitExpr),
     FunctionCall(FunctionCallExpr),
 }
 
 #[derive(Debug, PartialEq)]
 pub struct FunctionBody {
     pub last_expr: Expr,
+
+    pub span: Span,
 }
 
 #[derive(Debug, PartialEq)]
@@ -141,30 +126,34 @@ pub struct Function {
     pub name: InternedString,
     pub return_type: InternedString,
     pub body: FunctionBody,
+
+    pub span: Span,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Ast {
     pub functions: Vec<Function>,
+
+    pub span: Span,
 }
 
 #[derive(Debug)]
 pub struct ParseError;
-impl std::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ParseError")
     }
 }
 impl std::error::Error for ParseError {}
 
-pub fn parse(tokens: Vec<Token>) -> Result<Ast, ParseError> {
+pub fn parse(tokens: Vec<(Token, Span)>) -> Result<Ast, ParseError> {
     struct ParserError<'a> {
-        _tokens: &'a [Token],
+        _tokens: &'a [(Token, Span)],
     }
-    type ParserResult<'a, T> = Result<(&'a [Token], T), ParserError<'a>>;
+    type ParserResult<'a, T> = Result<(&'a [(Token, Span)], T), ParserError<'a>>;
 
     impl<'a> ParserError<'a> {
-        fn err<T>(tokens: &'a [Token]) -> Result<T, Self> {
+        fn err<T>(tokens: &'a [(Token, Span)]) -> Result<T, Self> {
             Err(ParserError { _tokens: tokens })
         }
     }
@@ -175,65 +164,90 @@ pub fn parse(tokens: Vec<Token>) -> Result<Ast, ParseError> {
         }
     }
 
-    fn eat_token_match_type(tokens: &[Token], token_type: Token) -> ParserResult<'_, &Token> {
+    fn eat_token_match_type(
+        tokens: &[(Token, Span)],
+        token_type: Token,
+    ) -> ParserResult<'_, (&Token, &Span)> {
         match tokens.split_first() {
-            Some((token, new_tokens))
+            Some(((token, span), new_tokens))
                 if std::mem::discriminant(token) == std::mem::discriminant(&token_type) =>
             {
-                Ok((new_tokens, token))
+                Ok((new_tokens, (token, span)))
             }
             Some(_) | None => ParserError::err(tokens),
         }
     }
 
-    fn eat_identifier(tokens: &[Token]) -> ParserResult<'_, InternedString> {
+    fn eat_identifier(tokens: &[(Token, Span)]) -> ParserResult<'_, InternedString> {
         match tokens.split_first() {
-            Some((Token::Ident(ident), new_tokens)) => Ok((new_tokens, *ident)),
+            Some(((Token::Ident(ident), _), new_tokens)) => Ok((new_tokens, *ident)),
             Some(_) | None => ParserError::err(tokens),
         }
     }
 
-    fn parse_expr(tokens: &[Token]) -> ParserResult<'_, Expr> {
+    fn parse_expr(tokens: &[(Token, Span)]) -> ParserResult<'_, Expr> {
         match tokens.split_first() {
-            Some((Token::Int(int), tokens)) => Ok((tokens, Expr::IntLit(*int))),
-            Some((Token::Ident(ident), tokens)) => {
+            Some(((Token::Int(int), span), tokens)) => Ok((
+                tokens,
+                Expr::IntLit(IntLitExpr {
+                    value: *int,
+                    span: *span,
+                }),
+            )),
+            Some(((Token::Ident(ident), Span { start, .. }), tokens)) => {
                 let (tokens, _) = eat_token_match_type(tokens, Token::ParenOpen)?;
 
                 let mut args = Vec::new();
                 let mut tokens = tokens;
-                loop {
-                    if let Some((&Token::ParenClose, new_tokens)) = tokens.split_first() {
+
+                let end = loop {
+                    if let Some((&(Token::ParenClose, Span { end, .. }), new_tokens)) =
+                        tokens.split_first()
+                    {
                         tokens = new_tokens;
-                        break;
+                        break end;
                     }
 
                     let (new_tokens, arg) = parse_expr(tokens)?;
                     args.push(arg);
 
                     match new_tokens.split_first() {
-                        Some((Token::Comma, new_tokens)) => {
+                        Some(((Token::Comma, _), new_tokens)) => {
                             tokens = new_tokens;
                             continue;
                         }
-                        Some((Token::ParenClose, new_tokens)) => {
+                        Some(((Token::ParenClose, Span { end, .. }), new_tokens)) => {
                             tokens = new_tokens;
-                            break;
+                            break *end;
                         }
                         _ => return ParserError::err(new_tokens),
                     }
-                }
+                };
 
                 Ok((
                     tokens,
-                    Expr::FunctionCall(FunctionCallExpr { name: *ident, args }),
+                    Expr::FunctionCall(FunctionCallExpr {
+                        name: *ident,
+                        args,
+                        span: Span::new(*start, end),
+                    }),
                 ))
             }
             _ => ParserError::err(tokens),
         }
     }
 
-    fn parse_function(tokens: &[Token]) -> ParserResult<'_, Function> {
-        let (tokens, _) = eat_token_match_type(tokens, Token::Fn)?;
+    fn parse_function(tokens: &[(Token, Span)]) -> ParserResult<'_, Function> {
+        let (
+            tokens,
+            (
+                _,
+                Span {
+                    start: function_start,
+                    ..
+                },
+            ),
+        ) = eat_token_match_type(tokens, Token::Fn)?;
         let (tokens, name) = eat_identifier(tokens)?;
         let (tokens, _) = eat_token_match_type(tokens, Token::ParenOpen)?;
         let (tokens, _) = eat_token_match_type(tokens, Token::ParenClose)?;
@@ -241,16 +255,28 @@ pub fn parse(tokens: Vec<Token>) -> Result<Ast, ParseError> {
         let (tokens, _) = eat_token_match_type(tokens, Token::Arrow)?;
         let (tokens, return_type) = eat_identifier(tokens)?;
 
-        let (tokens, _) = eat_token_match_type(tokens, Token::BraceOpen)?;
+        let (
+            tokens,
+            (
+                _,
+                Span {
+                    start: body_start, ..
+                },
+            ),
+        ) = eat_token_match_type(tokens, Token::BraceOpen)?;
         let (tokens, last_expr) = parse_expr(tokens)?;
-        let (tokens, _) = eat_token_match_type(tokens, Token::BraceClose)?;
+        let (tokens, (_, Span { end, .. })) = eat_token_match_type(tokens, Token::BraceClose)?;
 
         Ok((
             tokens,
             Function {
                 name,
                 return_type,
-                body: FunctionBody { last_expr },
+                body: FunctionBody {
+                    last_expr,
+                    span: Span::new(*body_start, *end),
+                },
+                span: Span::new(*function_start, *end),
             },
         ))
     }
@@ -258,6 +284,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Ast, ParseError> {
     let (_, function) = parse_function(tokens.as_slice())?;
 
     Ok(Ast {
+        span: function.span,
         functions: vec![function],
     })
 }
@@ -320,7 +347,7 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
     fn generate_ecma_from_expr(expr: &Expr, scope: &Scope) -> EcmaExpression {
         match expr {
             Expr::IntLit(int) => {
-                EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral::Int(*int)))
+                EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral::Int(int.value)))
             }
             Expr::FunctionCall(function_call_expr) => {
                 let Some(function_to_call) = scope.get_func(function_call_expr.name) else {
@@ -386,13 +413,7 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
 pub fn compile_to_ecma(source: &str) -> String {
     let interner = Arc::new(ThreadedRodeo::new());
     let lexer = Lexer::new(source, Arc::clone(&interner));
-    // TODO: we need to handle spans proper
-    let tokens = lexer
-        .lex()
-        .unwrap()
-        .into_iter()
-        .map(|(token, _)| token)
-        .collect::<Vec<_>>();
+    let tokens = lexer.lex();
     let ast = parse(tokens).unwrap();
 
     generate_ecma(ast, Scope::new(interner))
@@ -405,7 +426,7 @@ mod tests {
     use lasso::ThreadedRodeo;
 
     use super::{
-        Ast, Expr, Function, FunctionBody, FunctionCallExpr, LexError, Lexer, Span, Token, parse,
+        Ast, Expr, Function, FunctionBody, FunctionCallExpr, IntLitExpr, Lexer, Span, Token, parse,
     };
 
     pub const PROGRAM_1: &str = "
@@ -427,7 +448,7 @@ fn test() --> int {
 
         assert_eq!(
             lexer.lex(),
-            Ok(vec![
+            vec![
                 (Token::Fn, Span::new(0, 2)),
                 (Token::Ident(interner.get("test").unwrap()), Span::new(3, 7)),
                 (Token::ParenOpen, Span::new(7, 8)),
@@ -448,7 +469,7 @@ fn test() --> int {
                 (Token::Int(5), Span::new(30, 31)),
                 (Token::ParenClose, Span::new(31, 32)),
                 (Token::BraceClose, Span::new(33, 34)),
-            ])
+            ]
         );
     }
 
@@ -459,10 +480,29 @@ fn test() --> int {
 
         assert_eq!(
             lexer.lex(),
-            Err(vec![LexError {
-                unexpected: '-',
-                span: Span::new(10, 11),
-            }])
+            vec![
+                (Token::Fn, Span::new(0, 2)),
+                (Token::Ident(interner.get("test").unwrap()), Span::new(3, 7)),
+                (Token::ParenOpen, Span::new(7, 8)),
+                (Token::ParenClose, Span::new(8, 9)),
+                (Token::Unexpected('-'), Span::new(10, 11)),
+                (Token::Arrow, Span::new(11, 13)),
+                (
+                    Token::Ident(interner.get("int").unwrap()),
+                    Span::new(14, 17)
+                ),
+                (Token::BraceOpen, Span::new(18, 19)),
+                (
+                    Token::Ident(interner.get("add").unwrap()),
+                    Span::new(24, 27)
+                ),
+                (Token::ParenOpen, Span::new(27, 28)),
+                (Token::Int(4), Span::new(28, 29)),
+                (Token::Comma, Span::new(29, 30)),
+                (Token::Int(5), Span::new(31, 32)),
+                (Token::ParenClose, Span::new(32, 33)),
+                (Token::BraceClose, Span::new(34, 35)),
+            ]
         );
     }
 
@@ -471,20 +511,29 @@ fn test() --> int {
         let interner = Arc::new(ThreadedRodeo::new());
 
         let tokens = vec![
-            Token::Fn,
-            Token::Ident(interner.get_or_intern("test")),
-            Token::ParenOpen,
-            Token::ParenClose,
-            Token::Arrow,
-            Token::Ident(interner.get_or_intern("int")),
-            Token::BraceOpen,
-            Token::Ident(interner.get_or_intern("add")),
-            Token::ParenOpen,
-            Token::Int(4),
-            Token::Comma,
-            Token::Int(5),
-            Token::ParenClose,
-            Token::BraceClose,
+            (Token::Fn, Span::new(0, 2)),
+            (
+                Token::Ident(interner.get_or_intern("test")),
+                Span::new(3, 7),
+            ),
+            (Token::ParenOpen, Span::new(7, 8)),
+            (Token::ParenClose, Span::new(8, 9)),
+            (Token::Arrow, Span::new(10, 12)),
+            (
+                Token::Ident(interner.get_or_intern("int")),
+                Span::new(13, 16),
+            ),
+            (Token::BraceOpen, Span::new(17, 18)),
+            (
+                Token::Ident(interner.get_or_intern("add")),
+                Span::new(23, 26),
+            ),
+            (Token::ParenOpen, Span::new(26, 27)),
+            (Token::Int(4), Span::new(27, 28)),
+            (Token::Comma, Span::new(28, 29)),
+            (Token::Int(5), Span::new(30, 31)),
+            (Token::ParenClose, Span::new(31, 32)),
+            (Token::BraceClose, Span::new(33, 34)),
         ];
 
         let ast = parse(tokens).unwrap();
@@ -498,10 +547,27 @@ fn test() --> int {
                     body: FunctionBody {
                         last_expr: Expr::FunctionCall(FunctionCallExpr {
                             name: interner.get("add").unwrap(),
-                            args: vec![Expr::IntLit(4), Expr::IntLit(5)]
-                        })
-                    }
-                }]
+                            args: vec![
+                                Expr::IntLit(IntLitExpr {
+                                    value: 4,
+                                    span: Span::new(27, 28)
+                                }),
+                                Expr::IntLit(IntLitExpr {
+                                    value: 5,
+                                    span: Span::new(30, 31)
+                                })
+                            ],
+
+                            span: Span::new(23, 32),
+                        }),
+
+                        span: Span::new(17, 34),
+                    },
+
+                    span: Span::new(0, 34),
+                }],
+
+                span: Span::new(0, 34)
             }
         );
     }
