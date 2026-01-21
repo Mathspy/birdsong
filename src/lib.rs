@@ -147,7 +147,7 @@ pub enum Expr {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct FunctionBody {
+pub struct Block {
     pub last_expr: Expr,
 
     pub span: Span,
@@ -157,7 +157,7 @@ pub struct FunctionBody {
 pub struct Function {
     pub name: InternedString,
     pub return_type: InternedString,
-    pub body: FunctionBody,
+    pub body: Block,
 
     pub span: Span,
 }
@@ -324,8 +324,6 @@ type EatResult<T> = Result<T, EatError>;
 pub struct Parser {
     tokens: Box<[(Token, Span)]>,
     position: usize,
-
-    errors: Vec<ParseErrorKind>,
 }
 
 impl Parser {
@@ -333,8 +331,6 @@ impl Parser {
         Self {
             tokens: Box::from(tokens),
             position: 0,
-
-            errors: Vec::new(),
         }
     }
 
@@ -348,6 +344,10 @@ impl Parser {
         self.tokens
             .get(self.position)
             .map(|(token, span)| (*token, *span))
+    }
+
+    fn end_of_output(&self) -> bool {
+        self.position == (self.tokens.len() - 1)
     }
 
     fn eat_token_match_type(&mut self, token_type: Token) -> EatResult<(Token, Span)> {
@@ -386,18 +386,35 @@ impl Parser {
         }
     }
 
-    fn parse_expr(&mut self) -> Result<Expr, ()> {
+    fn resume_from_error(&mut self) -> Result<(), ParseErrorKind> {
+        loop {
+            match self.peek() {
+                Some((Token::BraceOpen, _)) => {
+                    self.parse_block()?;
+                    return Ok(());
+                }
+                Some(_) => {
+                    self.position += 1;
+                    continue;
+                }
+                None => {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn parse_expr(&mut self) -> Result<Expr, ParseErrorKind> {
         match self.next() {
             Some((Token::Int(int), span)) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
             Some((Token::Ident(ident), Span { start, .. })) => {
                 match self.eat_token_match_type(Token::ParenOpen) {
                     Ok(_) => {}
                     Err(EatError { found, span, .. }) => {
-                        self.errors.push(ParseErrorKind::expected_ast(
+                        return Err(ParseErrorKind::expected_ast(
                             (found, span),
                             AstType::Identifier,
                         ));
-                        return Err(());
                     }
                 };
 
@@ -421,18 +438,16 @@ impl Parser {
                             break end;
                         }
                         Some((other, span)) => {
-                            self.errors.push(ParseErrorKind::unexpected_token(
+                            return Err(ParseErrorKind::unexpected_token(
                                 (other, span),
                                 &[Token::Comma, Token::ParenClose],
                             ));
-                            return Err(());
                         }
                         None => {
-                            self.errors.push(ParseErrorKind::unexpected_token(
+                            return Err(ParseErrorKind::unexpected_token(
                                 (Token::Eof, Span::out_of_bound()),
                                 &[Token::Comma, Token::ParenClose],
                             ));
-                            return Err(());
                         }
                     }
                 };
@@ -443,78 +458,62 @@ impl Parser {
                     span: Span::new(start, end),
                 }))
             }
-            Some((other, span)) => {
-                self.errors.push(ParseErrorKind::expected_ast(
-                    (other, span),
-                    AstType::Expression,
-                ));
-                Err(())
-            }
-            None => {
-                self.errors.push(ParseErrorKind::expected_ast(
-                    (Token::Eof, Span::out_of_bound()),
-                    AstType::Expression,
-                ));
-                Err(())
-            }
+            Some((other, span)) => Err(ParseErrorKind::expected_ast(
+                (other, span),
+                AstType::Expression,
+            )),
+            None => Err(ParseErrorKind::expected_ast(
+                (Token::Eof, Span::out_of_bound()),
+                AstType::Expression,
+            )),
         }
     }
 
-    fn parse_function(&mut self) -> Result<Function, ()> {
-        let (
-            _,
-            Span {
-                start: function_start,
-                ..
-            },
-        ) = self
-            .eat_token_match_type(Token::Fn)
-            .map_err(|err| self.errors.push(err.into()))?;
-        let name = self
-            .eat_identifier()
-            .map_err(|err| self.errors.push(err.into()))?;
-        let _ = self
-            .eat_token_match_type(Token::ParenOpen)
-            .map_err(|err| self.errors.push(err.into()))?;
-        let _ = self
-            .eat_token_match_type(Token::ParenClose)
-            .map_err(|err| self.errors.push(err.into()))?;
-
-        let _ = self
-            .eat_token_match_type(Token::Arrow)
-            .map_err(|err| self.errors.push(err.into()))?;
-        let return_type = self
-            .eat_identifier()
-            .map_err(|err| self.errors.push(err.into()))?;
-
-        let (
-            _,
-            Span {
-                start: body_start, ..
-            },
-        ) = self
-            .eat_token_match_type(Token::BraceOpen)
-            .map_err(|err| self.errors.push(err.into()))?;
+    fn parse_block(&mut self) -> Result<Block, ParseErrorKind> {
+        let (_, Span { start, .. }) = self.eat_token_match_type(Token::BraceOpen)?;
         let last_expr = self.parse_expr()?;
-        let (_, Span { end, .. }) = self
-            .eat_token_match_type(Token::BraceClose)
-            .map_err(|err| self.errors.push(err.into()))?;
+        let (_, Span { end, .. }) = self.eat_token_match_type(Token::BraceClose)?;
+
+        Ok(Block {
+            last_expr,
+            span: Span::new(start, end),
+        })
+    }
+
+    fn parse_function(&mut self) -> Result<Function, ParseErrorKind> {
+        let (_, Span { start, .. }) = self.eat_token_match_type(Token::Fn)?;
+        let name = self.eat_identifier()?;
+        let _ = self.eat_token_match_type(Token::ParenOpen)?;
+        let _ = self.eat_token_match_type(Token::ParenClose)?;
+
+        let _ = self.eat_token_match_type(Token::Arrow)?;
+        let return_type = self.eat_identifier()?;
+
+        let body = self.parse_block()?;
 
         Ok(Function {
             name,
             return_type,
-            body: FunctionBody {
-                last_expr,
-                span: Span::new(body_start, end),
-            },
-            span: Span::new(function_start, end),
+            span: Span::new(start, body.span.end),
+            body,
         })
     }
 
     pub fn parse_program(mut self) -> Result<Ast, Vec<ParseErrorKind>> {
         let function = match self.parse_function() {
             Ok(function) => function,
-            Err(_) => return Err(self.errors),
+            Err(first_error) => {
+                let mut errors = vec![first_error];
+                while !self.end_of_output() {
+                    let Err(error) = self.resume_from_error() else {
+                        break;
+                    };
+
+                    errors.push(error);
+                }
+
+                return Err(errors);
+            }
         };
 
         Ok(Ast {
@@ -668,7 +667,7 @@ mod tests {
     use lasso::ThreadedRodeo;
 
     use super::{
-        Ast, Expr, Function, FunctionBody, FunctionCallExpr, IntLitExpr, Lexer, Parser, Span, Token,
+        Ast, Block, Expr, Function, FunctionCallExpr, IntLitExpr, Lexer, Parser, Span, Token,
     };
 
     pub const PROGRAM_1: &str = "
@@ -786,7 +785,7 @@ fn test() --> int {
                 functions: vec![Function {
                     name: interner.get("test").unwrap(),
                     return_type: interner.get("int").unwrap(),
-                    body: FunctionBody {
+                    body: Block {
                         last_expr: Expr::FunctionCall(FunctionCallExpr {
                             name: interner.get("add").unwrap(),
                             args: vec![
