@@ -16,8 +16,10 @@ fn main() -> ExitCode {
             println!("{ecma}");
             ExitCode::SUCCESS
         }
-        Err(error) => {
-            eprintln!("{error:?}");
+        Err(errors) => {
+            errors
+                .into_iter()
+                .for_each(|error| eprintln!("{:?}", miette::Report::new(error)));
             ExitCode::FAILURE
         }
     }

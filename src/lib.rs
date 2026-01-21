@@ -307,36 +307,59 @@ impl Diagnostic for ParseError {
     }
 }
 
-pub fn parse(tokens: Vec<(Token, Span)>) -> Result<Ast, ParseErrorKind> {
-    type ParserResult<'a, T> = Result<(&'a [(Token, Span)], T), ParseErrorKind>;
+struct EatError {
+    found: Token,
+    span: Span,
+    expected: Token,
+}
 
-    struct EatError {
-        found: Token,
-        span: Span,
-        expected: Token,
+impl From<EatError> for ParseErrorKind {
+    fn from(value: EatError) -> Self {
+        ParseErrorKind::unexpected_token((value.found, value.span), vec![value.expected])
     }
+}
 
-    impl From<EatError> for ParseErrorKind {
-        fn from(value: EatError) -> Self {
-            ParseErrorKind::unexpected_token((value.found, value.span), vec![value.expected])
+type EatResult<T> = Result<T, EatError>;
+
+pub struct Parser {
+    tokens: Box<[(Token, Span)]>,
+    position: usize,
+
+    errors: Vec<ParseErrorKind>,
+}
+
+impl Parser {
+    fn new(tokens: &[(Token, Span)]) -> Self {
+        Self {
+            tokens: Box::from(tokens),
+            position: 0,
+
+            errors: Vec::new(),
         }
     }
 
-    type EatResult<'a, T> = Result<(&'a [(Token, Span)], T), EatError>;
+    fn next(&mut self) -> Option<(Token, Span)> {
+        let (token, span) = self.peek()?;
+        self.position += 1;
+        Some((token, span))
+    }
 
-    fn eat_token_match_type(
-        tokens: &'_ [(Token, Span)],
-        token_type: Token,
-    ) -> EatResult<'_, (&'_ Token, &'_ Span)> {
-        match tokens.split_first() {
-            Some(((token, span), new_tokens))
-                if std::mem::discriminant(token) == std::mem::discriminant(&token_type) =>
+    fn peek(&self) -> Option<(Token, Span)> {
+        self.tokens
+            .get(self.position)
+            .map(|(token, span)| (*token, *span))
+    }
+
+    fn eat_token_match_type(&mut self, token_type: Token) -> EatResult<(Token, Span)> {
+        match self.next() {
+            Some((token, span))
+                if std::mem::discriminant(&token) == std::mem::discriminant(&token_type) =>
             {
-                Ok((new_tokens, (token, span)))
+                Ok((token, span))
             }
-            Some(((token, span), _)) => Err(EatError {
-                found: *token,
-                span: *span,
+            Some((token, span)) => Err(EatError {
+                found: token,
+                span,
                 expected: token_type,
             }),
             None => Err(EatError {
@@ -347,12 +370,12 @@ pub fn parse(tokens: Vec<(Token, Span)>) -> Result<Ast, ParseErrorKind> {
         }
     }
 
-    fn eat_identifier(tokens: &'_ [(Token, Span)]) -> EatResult<'_, InternedString> {
-        match tokens.split_first() {
-            Some(((Token::Ident(ident), _), new_tokens)) => Ok((new_tokens, *ident)),
-            Some(((token, span), _)) => Err(EatError {
-                found: *token,
-                span: *span,
+    fn eat_identifier(&mut self) -> EatResult<InternedString> {
+        match self.next() {
+            Some((Token::Ident(ident), _)) => Ok(ident),
+            Some((token, span)) => Err(EatError {
+                found: token,
+                span,
                 expected: Token::Ident(InternedString::default()),
             }),
             None => Err(EatError {
@@ -363,134 +386,142 @@ pub fn parse(tokens: Vec<(Token, Span)>) -> Result<Ast, ParseErrorKind> {
         }
     }
 
-    fn parse_expr(tokens: &[(Token, Span)]) -> ParserResult<'_, Expr> {
-        match tokens.split_first() {
-            Some(((Token::Int(int), span), tokens)) => Ok((
-                tokens,
-                Expr::IntLit(IntLitExpr {
-                    value: *int,
-                    span: *span,
-                }),
-            )),
-            Some(((Token::Ident(ident), Span { start, .. }), tokens)) => {
-                let (tokens, _) = match eat_token_match_type(tokens, Token::ParenOpen) {
-                    Ok(output) => output,
+    fn parse_expr(&mut self) -> Result<Expr, ()> {
+        match self.next() {
+            Some((Token::Int(int), span)) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
+            Some((Token::Ident(ident), Span { start, .. })) => {
+                match self.eat_token_match_type(Token::ParenOpen) {
+                    Ok(_) => {}
                     Err(EatError { found, span, .. }) => {
-                        return Err(ParseErrorKind::expected_ast(
+                        self.errors.push(ParseErrorKind::expected_ast(
                             (found, span),
                             AstType::Identifier,
                         ));
+                        return Err(());
                     }
                 };
 
                 let mut args = Vec::new();
-                let mut tokens = tokens;
 
                 let end = loop {
-                    if let Some((&(Token::ParenClose, Span { end, .. }), new_tokens)) =
-                        tokens.split_first()
-                    {
-                        tokens = new_tokens;
+                    if let Some((Token::ParenClose, Span { end, .. })) = self.peek() {
+                        self.position += 1;
+
                         break end;
                     }
 
-                    let (new_tokens, arg) = parse_expr(tokens)?;
+                    let arg = self.parse_expr()?;
                     args.push(arg);
 
-                    match new_tokens.split_first() {
-                        Some(((Token::Comma, _), new_tokens)) => {
-                            tokens = new_tokens;
+                    match self.next() {
+                        Some((Token::Comma, _)) => {
                             continue;
                         }
-                        Some(((Token::ParenClose, Span { end, .. }), new_tokens)) => {
-                            tokens = new_tokens;
-                            break *end;
+                        Some((Token::ParenClose, Span { end, .. })) => {
+                            break end;
                         }
-                        Some(((other, span), _)) => {
-                            return Err(ParseErrorKind::unexpected_token(
-                                (*other, *span),
+                        Some((other, span)) => {
+                            self.errors.push(ParseErrorKind::unexpected_token(
+                                (other, span),
                                 &[Token::Comma, Token::ParenClose],
                             ));
+                            return Err(());
                         }
                         None => {
-                            return Err(ParseErrorKind::unexpected_token(
+                            self.errors.push(ParseErrorKind::unexpected_token(
                                 (Token::Eof, Span::out_of_bound()),
                                 &[Token::Comma, Token::ParenClose],
                             ));
+                            return Err(());
                         }
                     }
                 };
 
-                Ok((
-                    tokens,
-                    Expr::FunctionCall(FunctionCallExpr {
-                        name: *ident,
-                        args,
-                        span: Span::new(*start, end),
-                    }),
-                ))
+                Ok(Expr::FunctionCall(FunctionCallExpr {
+                    name: ident,
+                    args,
+                    span: Span::new(start, end),
+                }))
             }
-            Some(((other, span), _)) => Err(ParseErrorKind::expected_ast(
-                (*other, *span),
-                AstType::Expression,
-            )),
-            None => Err(ParseErrorKind::expected_ast(
-                (Token::Eof, Span::out_of_bound()),
-                AstType::Expression,
-            )),
+            Some((other, span)) => {
+                self.errors.push(ParseErrorKind::expected_ast(
+                    (other, span),
+                    AstType::Expression,
+                ));
+                Err(())
+            }
+            None => {
+                self.errors.push(ParseErrorKind::expected_ast(
+                    (Token::Eof, Span::out_of_bound()),
+                    AstType::Expression,
+                ));
+                Err(())
+            }
         }
     }
 
-    fn parse_function(tokens: &[(Token, Span)]) -> ParserResult<'_, Function> {
+    fn parse_function(&mut self) -> Result<Function, ()> {
         let (
-            tokens,
-            (
-                _,
-                Span {
-                    start: function_start,
-                    ..
-                },
-            ),
-        ) = eat_token_match_type(tokens, Token::Fn)?;
-        let (tokens, name) = eat_identifier(tokens)?;
-        let (tokens, _) = eat_token_match_type(tokens, Token::ParenOpen)?;
-        let (tokens, _) = eat_token_match_type(tokens, Token::ParenClose)?;
-
-        let (tokens, _) = eat_token_match_type(tokens, Token::Arrow)?;
-        let (tokens, return_type) = eat_identifier(tokens)?;
-
-        let (
-            tokens,
-            (
-                _,
-                Span {
-                    start: body_start, ..
-                },
-            ),
-        ) = eat_token_match_type(tokens, Token::BraceOpen)?;
-        let (tokens, last_expr) = parse_expr(tokens)?;
-        let (tokens, (_, Span { end, .. })) = eat_token_match_type(tokens, Token::BraceClose)?;
-
-        Ok((
-            tokens,
-            Function {
-                name,
-                return_type,
-                body: FunctionBody {
-                    last_expr,
-                    span: Span::new(*body_start, *end),
-                },
-                span: Span::new(*function_start, *end),
+            _,
+            Span {
+                start: function_start,
+                ..
             },
-        ))
+        ) = self
+            .eat_token_match_type(Token::Fn)
+            .map_err(|err| self.errors.push(err.into()))?;
+        let name = self
+            .eat_identifier()
+            .map_err(|err| self.errors.push(err.into()))?;
+        let _ = self
+            .eat_token_match_type(Token::ParenOpen)
+            .map_err(|err| self.errors.push(err.into()))?;
+        let _ = self
+            .eat_token_match_type(Token::ParenClose)
+            .map_err(|err| self.errors.push(err.into()))?;
+
+        let _ = self
+            .eat_token_match_type(Token::Arrow)
+            .map_err(|err| self.errors.push(err.into()))?;
+        let return_type = self
+            .eat_identifier()
+            .map_err(|err| self.errors.push(err.into()))?;
+
+        let (
+            _,
+            Span {
+                start: body_start, ..
+            },
+        ) = self
+            .eat_token_match_type(Token::BraceOpen)
+            .map_err(|err| self.errors.push(err.into()))?;
+        let last_expr = self.parse_expr()?;
+        let (_, Span { end, .. }) = self
+            .eat_token_match_type(Token::BraceClose)
+            .map_err(|err| self.errors.push(err.into()))?;
+
+        Ok(Function {
+            name,
+            return_type,
+            body: FunctionBody {
+                last_expr,
+                span: Span::new(body_start, end),
+            },
+            span: Span::new(function_start, end),
+        })
     }
 
-    let (_, function) = parse_function(tokens.as_slice())?;
+    pub fn parse_program(mut self) -> Result<Ast, Vec<ParseErrorKind>> {
+        let function = match self.parse_function() {
+            Ok(function) => function,
+            Err(_) => return Err(self.errors),
+        };
 
-    Ok(Ast {
-        span: function.span,
-        functions: vec![function],
-    })
+        Ok(Ast {
+            span: function.span,
+            functions: vec![function],
+        })
+    }
 }
 
 /// Currently includes built in functions only
@@ -614,13 +645,17 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
     format!("{ecma_ast}")
 }
 
-pub fn compile_to_ecma(source: &str) -> miette::Result<String> {
+pub fn compile_to_ecma(source: &str) -> Result<String, Vec<ParseError>> {
     let interner = Arc::new(ThreadedRodeo::new());
     let lexer = Lexer::new(source, Arc::clone(&interner));
     let tokens = lexer.lex();
-    let ast = parse(tokens).map_err(|kind| ParseError {
-        source: source.to_owned(),
-        kind,
+    let ast = Parser::new(&tokens).parse_program().map_err(|kind| {
+        kind.into_iter()
+            .map(|kind| ParseError {
+                source: source.to_owned(),
+                kind,
+            })
+            .collect::<Vec<_>>()
     })?;
 
     Ok(generate_ecma(ast, Scope::new(interner)))
@@ -633,7 +668,7 @@ mod tests {
     use lasso::ThreadedRodeo;
 
     use super::{
-        Ast, Expr, Function, FunctionBody, FunctionCallExpr, IntLitExpr, Lexer, Span, Token, parse,
+        Ast, Expr, Function, FunctionBody, FunctionCallExpr, IntLitExpr, Lexer, Parser, Span, Token,
     };
 
     pub const PROGRAM_1: &str = "
@@ -743,7 +778,7 @@ fn test() --> int {
             (Token::BraceClose, Span::new(33, 34)),
         ];
 
-        let ast = parse(tokens).unwrap();
+        let ast = Parser::new(&tokens).parse_program().unwrap();
 
         assert_eq!(
             ast,
