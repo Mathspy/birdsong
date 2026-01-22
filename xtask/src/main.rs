@@ -13,6 +13,7 @@ use std::{
 const RESULTS_SECTION_DELIMITER: &str = "----------------------------------------";
 const GENERATED_SECTION_DELIMITED: &str = "---------------GENERATED----------------";
 const OUTPUT_SECTION_DELIMITED: &str = "---------------OUTPUT-------------------";
+const ERRORS_SECTION_DELIMITED: &str = "---------------ERRORS-------------------";
 
 /// The orchestrator is an essential piece of running and testing Birdsong applications. The
 /// language has no capability of causing any side effects. However, this language isn't purely
@@ -46,13 +47,25 @@ enum TestResult {
         generated: String,
         output: String,
     },
+    Fail {
+        content: String,
+        errors: String,
+    },
 }
 
 impl TestResult {
     fn new(content: &str, result_section: &str) -> Self {
         let generated_and_output = match result_section.split_once(GENERATED_SECTION_DELIMITED) {
             Some(("\n", generated_and_output)) => generated_and_output.trim(),
-            _ => todo!(),
+            _ => match result_section.split_once(ERRORS_SECTION_DELIMITED) {
+                Some(("\n", errors)) => {
+                    return TestResult::Fail {
+                        content: content.to_owned(),
+                        errors: errors.trim_matches('\n').to_owned(),
+                    };
+                }
+                _ => todo!(),
+            },
         };
         let (generated, output) = match generated_and_output.split_once(OUTPUT_SECTION_DELIMITED) {
             Some((generated, output)) => (generated.trim(), output.trim()),
@@ -66,24 +79,13 @@ impl TestResult {
         }
     }
 
-    fn save<P>(&self, path: P)
-    where
-        P: AsRef<Path>,
-    {
-        let TestResult::Success {
-            content,
-            generated,
-            output,
-        } = self;
-
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(path)
-            .expect("TODO");
-
-        file.write_all(
-            format!(
+    fn as_snapshot(&self) -> String {
+        match self {
+            TestResult::Success {
+                content,
+                generated,
+                output,
+            } => format!(
                 "{}
 {}
 {}
@@ -99,10 +101,36 @@ impl TestResult {
                 OUTPUT_SECTION_DELIMITED,
                 output.trim(),
                 RESULTS_SECTION_DELIMITER
-            )
-            .as_bytes(),
-        )
-        .expect("TODO");
+            ),
+            TestResult::Fail { content, errors } => format!(
+                "{}
+{}
+{}
+{}
+{}
+",
+                content.trim(),
+                RESULTS_SECTION_DELIMITER,
+                ERRORS_SECTION_DELIMITED,
+                errors.trim_matches('\n'),
+                RESULTS_SECTION_DELIMITER
+            ),
+        }
+    }
+
+    fn save<P>(&self, path: P)
+    where
+        P: AsRef<Path>,
+    {
+        let snapshot = self.as_snapshot();
+
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .expect("TODO");
+
+        file.write_all(snapshot.as_bytes()).expect("TODO");
     }
 }
 
@@ -134,6 +162,21 @@ Accept? (y/n)",
                     terminal::indented(output),
                 )
             }
+            TestResult::Fail { content, errors } => {
+                write!(
+                    f,
+                    "{}
+
+{}:
+
+{}
+
+Accept? (y/n)",
+                    terminal::indented(content),
+                    terminal::underline("Errors"),
+                    terminal::indented(errors),
+                )
+            }
         }
     }
 }
@@ -144,6 +187,7 @@ fn run_test(test_content: &str) -> TestResult {
 
     let mut birdsong_compiler = Command::new(target)
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .stdin(Stdio::piped())
         .spawn()
         .expect("failed to spawn child");
@@ -157,7 +201,18 @@ fn run_test(test_content: &str) -> TestResult {
         });
     });
 
-    let compiler_output = birdsong_compiler.wait_with_output().expect("TODO").stdout;
+    let compiler_output = birdsong_compiler.wait_with_output().expect("TODO");
+
+    if !compiler_output.status.success() {
+        let errors = str::from_utf8(&compiler_output.stderr).expect("TODO");
+
+        return TestResult::Fail {
+            content: test_content.to_owned(),
+            errors: errors.trim_matches('\n').to_owned(),
+        };
+    }
+
+    let compiler_output = compiler_output.stdout;
 
     let mut run_test = Command::new("deno")
         .arg("run")
@@ -222,6 +277,7 @@ fn run_test(test_content: &str) -> TestResult {
 #[derive(Debug)]
 enum RunResult {
     Untested(TestResult),
+    Changed { old: TestResult, new: TestResult },
     Passing,
 }
 
@@ -244,7 +300,10 @@ fn test_file(test_content: &str) -> RunResult {
         return RunResult::Passing;
     }
 
-    todo!();
+    RunResult::Changed {
+        old: old_result,
+        new: new_result,
+    }
 }
 
 fn run_tests() {
@@ -341,13 +400,15 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
                 // The receiver end closed, we can shut down the thread now
                 break;
             };
+
+            buf.clear();
         }
     });
 
     let mut results = ResultsSummary::default();
 
     for (test, result) in receiver {
-        match result {
+        let result_to_save_on_accept = match result {
             RunResult::Untested(test_result) => {
                 terminal::clear_and_reset_cursor();
 
@@ -355,24 +416,43 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
                 print!("{test_result}");
                 io::stdout().flush().unwrap();
 
-                let accepted = match stdin_receiver.recv() {
-                    Ok(accepted) => accepted,
-                    Err(mpsc::RecvError) => todo!(),
-                };
+                test_result
+            }
+            RunResult::Changed { old, new } => {
+                terminal::clear_and_reset_cursor();
 
-                if !accepted {
-                    todo!();
-                }
+                println!(
+                    "{}:\n{}:",
+                    terminal::underline("Changed test result"),
+                    terminal::underline("Old")
+                );
+                println!("{old}\n");
+                println!("{}:", terminal::underline("New"));
+                print!("{new}");
+                io::stdout().flush().unwrap();
 
-                test_result.save(test);
-
-                results.updated += 1;
-                results.passing += 1;
+                new
             }
             RunResult::Passing => {
                 results.passing += 1;
+
+                continue;
             }
+        };
+
+        let accepted = match stdin_receiver.recv() {
+            Ok(accepted) => accepted,
+            Err(mpsc::RecvError) => todo!(),
+        };
+
+        if !accepted {
+            todo!();
         }
+
+        result_to_save_on_accept.save(test);
+
+        results.updated += 1;
+        results.passing += 1;
     }
 
     results
