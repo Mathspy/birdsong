@@ -133,8 +133,15 @@ pub struct IntLitExpr {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct Identifier {
+    value: InternedString,
+
+    span: Span,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct FunctionCallExpr {
-    pub name: InternedString,
+    pub name: Identifier,
     pub args: Vec<Expr>,
 
     pub span: Span,
@@ -155,8 +162,8 @@ pub struct Block {
 
 #[derive(Debug, PartialEq)]
 pub struct Function {
-    pub name: InternedString,
-    pub return_type: InternedString,
+    pub name: Identifier,
+    pub return_type: Identifier,
     pub body: Block,
 
     pub span: Span,
@@ -370,9 +377,9 @@ impl Parser {
         }
     }
 
-    fn eat_identifier(&mut self) -> EatResult<InternedString> {
+    fn eat_identifier(&mut self) -> EatResult<(InternedString, Span)> {
         match self.next() {
-            Some((Token::Ident(ident), _)) => Ok(ident),
+            Some((Token::Ident(ident), span)) => Ok((ident, span)),
             Some((token, span)) => Err(EatError {
                 found: token,
                 span,
@@ -407,7 +414,7 @@ impl Parser {
     fn parse_expr(&mut self) -> Result<Expr, ParseErrorKind> {
         match self.next() {
             Some((Token::Int(int), span)) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
-            Some((Token::Ident(ident), Span { start, .. })) => {
+            Some((Token::Ident(ident), ident_span @ Span { start, .. })) => {
                 match self.eat_token_match_type(Token::ParenOpen) {
                     Ok(_) => {}
                     Err(EatError { found, span, .. }) => {
@@ -453,7 +460,10 @@ impl Parser {
                 };
 
                 Ok(Expr::FunctionCall(FunctionCallExpr {
-                    name: ident,
+                    name: Identifier {
+                        value: ident,
+                        span: ident_span,
+                    },
                     args,
                     span: Span::new(start, end),
                 }))
@@ -482,18 +492,24 @@ impl Parser {
 
     fn parse_function(&mut self) -> Result<Function, ParseErrorKind> {
         let (_, Span { start, .. }) = self.eat_token_match_type(Token::Fn)?;
-        let name = self.eat_identifier()?;
+        let (name, name_span) = self.eat_identifier()?;
         let _ = self.eat_token_match_type(Token::ParenOpen)?;
         let _ = self.eat_token_match_type(Token::ParenClose)?;
 
         let _ = self.eat_token_match_type(Token::Arrow)?;
-        let return_type = self.eat_identifier()?;
+        let (return_type, return_type_span) = self.eat_identifier()?;
 
         let body = self.parse_block()?;
 
         Ok(Function {
-            name,
-            return_type,
+            name: Identifier {
+                value: name,
+                span: name_span,
+            },
+            return_type: Identifier {
+                value: return_type,
+                span: return_type_span,
+            },
             span: Span::new(start, body.span.end),
             body,
         })
@@ -566,7 +582,7 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
     fn generate_ecma_from_function(function: &Function, scope: &Scope) -> EcmaStatement {
         EcmaStatement::DeclarationStatement(Box::new(EcmaDeclarationStatement {
             kind: EcmaDeclarationStatementKind::Const,
-            name: Cow::Owned(scope.interner.resolve(&function.name).to_owned()),
+            name: Cow::Owned(scope.interner.resolve(&function.name.value).to_owned()),
             value: EcmaExpression::ArrowFunctionExpression(Box::new(EcmaArrowFunctionExpression {
                 params: EcmaFormalParameters { items: Vec::new() },
                 body: vec![EcmaStatement::ReturnStatement(Box::new(
@@ -584,7 +600,7 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
                 EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral::Int(int.value)))
             }
             Expr::FunctionCall(function_call_expr) => {
-                let Some(function_to_call) = scope.get_func(function_call_expr.name) else {
+                let Some(function_to_call) = scope.get_func(function_call_expr.name.value) else {
                     todo!();
                 };
 
@@ -667,7 +683,8 @@ mod tests {
     use lasso::ThreadedRodeo;
 
     use super::{
-        Ast, Block, Expr, Function, FunctionCallExpr, IntLitExpr, Lexer, Parser, Span, Token,
+        Ast, Block, Expr, Function, FunctionCallExpr, Identifier, IntLitExpr, Lexer, Parser, Span,
+        Token,
     };
 
     pub const PROGRAM_1: &str = "
@@ -783,11 +800,20 @@ fn test() --> int {
             ast,
             Ast {
                 functions: vec![Function {
-                    name: interner.get("test").unwrap(),
-                    return_type: interner.get("int").unwrap(),
+                    name: Identifier {
+                        value: interner.get("test").unwrap(),
+                        span: Span::new(3, 7),
+                    },
+                    return_type: Identifier {
+                        value: interner.get("int").unwrap(),
+                        span: Span::new(13, 16)
+                    },
                     body: Block {
                         last_expr: Expr::FunctionCall(FunctionCallExpr {
-                            name: interner.get("add").unwrap(),
+                            name: Identifier {
+                                value: interner.get("add").unwrap(),
+                                span: Span::new(23, 26)
+                            },
                             args: vec![
                                 Expr::IntLit(IntLitExpr {
                                     value: 4,
