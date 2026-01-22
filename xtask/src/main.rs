@@ -367,9 +367,12 @@ fn run_tests() {
 #[derive(Default)]
 #[must_use]
 struct ResultsSummary {
+    passing: usize,
+
+    /// Sub-count of new that represents a new test output the user accepted
+    new: usize,
     /// Sub-count of passing that represents an update the user accepted
     updated: usize,
-    passing: usize,
 }
 
 impl fmt::Display for ResultsSummary {
@@ -378,9 +381,18 @@ impl fmt::Display for ResultsSummary {
             f,
             "Summary:
 
-    Passing: {} (updated: {}) [100%]",
-            self.passing, self.updated
-        )
+    Passing: {}",
+            self.passing,
+        )?;
+        if self.new > 0 {
+            write!(f, " (new: {})", self.new)?;
+        }
+        if self.updated > 0 {
+            write!(f, " (updated: {})", self.updated)?;
+        }
+        write!(f, " [100%]")?;
+
+        Ok(())
     }
 }
 
@@ -408,7 +420,7 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
     let mut results = ResultsSummary::default();
 
     for (test, result) in receiver {
-        let result_to_save_on_accept = match result {
+        let (result_to_save_on_accept, first_time_running_test) = match result {
             RunResult::Untested(test_result) => {
                 terminal::clear_and_reset_cursor();
 
@@ -416,7 +428,7 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
                 print!("{test_result}");
                 io::stdout().flush().unwrap();
 
-                test_result
+                (test_result, true)
             }
             RunResult::Changed { old, new } => {
                 terminal::clear_and_reset_cursor();
@@ -431,7 +443,7 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
                 print!("{new}");
                 io::stdout().flush().unwrap();
 
-                new
+                (new, false)
             }
             RunResult::Passing => {
                 results.passing += 1;
@@ -451,7 +463,11 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
 
         result_to_save_on_accept.save(test);
 
-        results.updated += 1;
+        if first_time_running_test {
+            results.new += 1;
+        } else {
+            results.updated += 1;
+        }
         results.passing += 1;
     }
 
