@@ -341,16 +341,21 @@ impl Parser {
         }
     }
 
-    fn next(&mut self) -> Option<(Token, Span)> {
-        let (token, span) = self.peek()?;
-        self.position += 1;
-        Some((token, span))
+    fn next(&mut self) -> (Token, Span) {
+        match self.peek() {
+            (token @ Token::Eof, span) => (token, span),
+            (token, span) => {
+                self.position += 1;
+                (token, span)
+            }
+        }
     }
 
-    fn peek(&self) -> Option<(Token, Span)> {
+    fn peek(&self) -> (Token, Span) {
         self.tokens
             .get(self.position)
             .map(|(token, span)| (*token, *span))
+            .unwrap_or((Token::Eof, Span::out_of_bound()))
     }
 
     fn end_of_output(&self) -> bool {
@@ -359,19 +364,14 @@ impl Parser {
 
     fn eat_token_match_type(&mut self, token_type: Token) -> EatResult<(Token, Span)> {
         match self.next() {
-            Some((token, span))
+            (token, span)
                 if std::mem::discriminant(&token) == std::mem::discriminant(&token_type) =>
             {
                 Ok((token, span))
             }
-            Some((token, span)) => Err(EatError {
+            (token, span) => Err(EatError {
                 found: token,
                 span,
-                expected: token_type,
-            }),
-            None => Err(EatError {
-                found: Token::Eof,
-                span: Span::out_of_bound(),
                 expected: token_type,
             }),
         }
@@ -379,15 +379,10 @@ impl Parser {
 
     fn eat_identifier(&mut self) -> EatResult<(InternedString, Span)> {
         match self.next() {
-            Some((Token::Ident(ident), span)) => Ok((ident, span)),
-            Some((token, span)) => Err(EatError {
+            (Token::Ident(ident), span) => Ok((ident, span)),
+            (token, span) => Err(EatError {
                 found: token,
                 span,
-                expected: Token::Ident(InternedString::default()),
-            }),
-            None => Err(EatError {
-                found: Token::Eof,
-                span: Span::out_of_bound(),
                 expected: Token::Ident(InternedString::default()),
             }),
         }
@@ -396,16 +391,16 @@ impl Parser {
     fn resume_from_error(&mut self) -> Result<(), ParseErrorKind> {
         loop {
             match self.peek() {
-                Some((Token::BraceOpen, _)) => {
+                (Token::BraceOpen, _) => {
                     self.parse_block()?;
                     return Ok(());
                 }
-                Some(_) => {
+                (Token::Eof, _) => {
+                    return Ok(());
+                }
+                _ => {
                     self.position += 1;
                     continue;
-                }
-                None => {
-                    return Ok(());
                 }
             }
         }
@@ -413,8 +408,8 @@ impl Parser {
 
     fn parse_expr(&mut self) -> Result<Expr, ParseErrorKind> {
         match self.next() {
-            Some((Token::Int(int), span)) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
-            Some((Token::Ident(ident), ident_span @ Span { start, .. })) => {
+            (Token::Int(int), span) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
+            (Token::Ident(ident), ident_span @ Span { start, .. }) => {
                 match self.eat_token_match_type(Token::ParenOpen) {
                     Ok(_) => {}
                     Err(EatError { found, span, .. }) => {
@@ -428,7 +423,7 @@ impl Parser {
                 let mut args = Vec::new();
 
                 let end = loop {
-                    if let Some((Token::ParenClose, Span { end, .. })) = self.peek() {
+                    if let (Token::ParenClose, Span { end, .. }) = self.peek() {
                         self.position += 1;
 
                         break end;
@@ -438,21 +433,15 @@ impl Parser {
                     args.push(arg);
 
                     match self.next() {
-                        Some((Token::Comma, _)) => {
+                        (Token::Comma, _) => {
                             continue;
                         }
-                        Some((Token::ParenClose, Span { end, .. })) => {
+                        (Token::ParenClose, Span { end, .. }) => {
                             break end;
                         }
-                        Some((other, span)) => {
+                        (other, span) => {
                             return Err(ParseErrorKind::unexpected_token(
                                 (other, span),
-                                &[Token::Comma, Token::ParenClose],
-                            ));
-                        }
-                        None => {
-                            return Err(ParseErrorKind::unexpected_token(
-                                (Token::Eof, Span::out_of_bound()),
                                 &[Token::Comma, Token::ParenClose],
                             ));
                         }
@@ -468,12 +457,8 @@ impl Parser {
                     span: Span::new(start, end),
                 }))
             }
-            Some((other, span)) => Err(ParseErrorKind::expected_ast(
+            (other, span) => Err(ParseErrorKind::expected_ast(
                 (other, span),
-                AstType::Expression,
-            )),
-            None => Err(ParseErrorKind::expected_ast(
-                (Token::Eof, Span::out_of_bound()),
                 AstType::Expression,
             )),
         }
