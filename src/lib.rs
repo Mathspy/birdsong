@@ -161,6 +161,15 @@ pub enum Expr {
     FunctionCall(FunctionCallExpr),
 }
 
+impl Expr {
+    fn span(&self) -> Span {
+        match self {
+            Expr::IntLit(int_lit_expr) => int_lit_expr.span,
+            Expr::FunctionCall(function_call_expr) => function_call_expr.span,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Block {
     pub last_expr: Expr,
@@ -173,6 +182,14 @@ pub struct Block {
 pub enum ParseType {
     Unit(Span),
     Ident(Identifier),
+}
+impl ParseType {
+    fn span(&self) -> Span {
+        *match self {
+            ParseType::Unit(span) => span,
+            ParseType::Ident(Identifier { span, .. }) => span,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -210,7 +227,7 @@ impl AstType {
 }
 
 #[derive(Debug)]
-pub enum ParseErrorKind {
+pub enum ParseError {
     UnexpectedToken {
         found: Token,
         span: Span,
@@ -225,7 +242,7 @@ pub enum ParseErrorKind {
     },
 }
 
-impl ParseErrorKind {
+impl ParseError {
     fn unexpected_token<T: Into<Cow<'static, [Token]>>>(
         (found, span): (Token, Span),
         expected: T,
@@ -257,7 +274,7 @@ impl ParseErrorKind {
             }
         }
 
-        ParseErrorKind::UnexpectedToken {
+        ParseError::UnexpectedToken {
             found,
             span,
             expected,
@@ -266,26 +283,45 @@ impl ParseErrorKind {
     }
 
     fn expected_ast((found, span): (Token, Span), expected: AstType) -> Self {
-        ParseErrorKind::ExpectedAstType {
+        ParseError::ExpectedAstType {
             found,
             span,
             expected,
             expected_string: format!("expected {}", expected.str_repr()),
         }
     }
+
+    fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+        match &self {
+            ParseError::UnexpectedToken {
+                span,
+                expected_string,
+                ..
+            } => Some(Box::new(std::iter::once(
+                miette::LabeledSpan::new_primary_with_span(Some(expected_string.clone()), *span),
+            ))),
+            ParseError::ExpectedAstType {
+                span,
+                expected_string,
+                ..
+            } => Some(Box::new(std::iter::once(
+                miette::LabeledSpan::new_primary_with_span(Some(expected_string.clone()), *span),
+            ))),
+        }
+    }
 }
 
-impl fmt::Display for ParseErrorKind {
+impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ParseErrorKind::UnexpectedToken {
+            ParseError::UnexpectedToken {
                 found,
                 expected_string,
                 ..
             } => {
                 write!(f, "{expected_string} but found {found}")
             }
-            ParseErrorKind::ExpectedAstType {
+            ParseError::ExpectedAstType {
                 found,
                 expected_string,
                 ..
@@ -297,37 +333,34 @@ impl fmt::Display for ParseErrorKind {
 }
 
 #[derive(Debug)]
-pub struct ParseError {
-    source: String,
-    kind: ParseErrorKind,
+enum CompileErrorKind {
+    Parse(ParseError),
+    Type(TypeError),
 }
-impl fmt::Display for ParseError {
+
+#[derive(Debug)]
+pub struct CompileError {
+    source: String,
+    kind: CompileErrorKind,
+}
+impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.kind.fmt(f)
+        match &self.kind {
+            CompileErrorKind::Parse(parse_error_kind) => parse_error_kind.fmt(f),
+            CompileErrorKind::Type(type_error) => type_error.fmt(f),
+        }
     }
 }
-impl std::error::Error for ParseError {}
-impl Diagnostic for ParseError {
+impl std::error::Error for CompileError {}
+impl Diagnostic for CompileError {
     fn source_code(&self) -> Option<&dyn miette::SourceCode> {
         Some(&self.source)
     }
 
     fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
         match &self.kind {
-            ParseErrorKind::UnexpectedToken {
-                span,
-                expected_string,
-                ..
-            } => Some(Box::new(std::iter::once(
-                miette::LabeledSpan::new_primary_with_span(Some(expected_string.clone()), *span),
-            ))),
-            ParseErrorKind::ExpectedAstType {
-                span,
-                expected_string,
-                ..
-            } => Some(Box::new(std::iter::once(
-                miette::LabeledSpan::new_primary_with_span(Some(expected_string.clone()), *span),
-            ))),
+            CompileErrorKind::Parse(parse_error_kind) => parse_error_kind.labels(),
+            CompileErrorKind::Type(type_error) => type_error.labels(),
         }
     }
 }
@@ -338,9 +371,9 @@ struct EatError {
     expected: Token,
 }
 
-impl From<EatError> for ParseErrorKind {
+impl From<EatError> for ParseError {
     fn from(value: EatError) -> Self {
-        ParseErrorKind::unexpected_token((value.found, value.span), vec![value.expected])
+        ParseError::unexpected_token((value.found, value.span), vec![value.expected])
     }
 }
 
@@ -425,7 +458,7 @@ impl Parser {
         }
     }
 
-    fn resume_from_error(&mut self) -> Result<(), ParseErrorKind> {
+    fn resume_from_error(&mut self) -> Result<(), ParseError> {
         loop {
             match self.peek() {
                 (Token::BraceOpen, _) => {
@@ -443,17 +476,14 @@ impl Parser {
         }
     }
 
-    fn parse_expr(&mut self) -> Result<Expr, ParseErrorKind> {
+    fn parse_expr(&mut self) -> Result<Expr, ParseError> {
         match self.next() {
             (Token::Int(int), span) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
             (Token::Ident(ident), ident_span @ Span { start, .. }) => {
                 match self.eat_token_match_type(Token::ParenOpen) {
                     Ok(_) => {}
                     Err(EatError { found, span, .. }) => {
-                        return Err(ParseErrorKind::expected_ast(
-                            (found, span),
-                            AstType::Identifier,
-                        ));
+                        return Err(ParseError::expected_ast((found, span), AstType::Identifier));
                     }
                 };
 
@@ -477,7 +507,7 @@ impl Parser {
                             break end;
                         }
                         (other, span) => {
-                            return Err(ParseErrorKind::unexpected_token(
+                            return Err(ParseError::unexpected_token(
                                 (other, span),
                                 &[Token::Comma, Token::ParenClose],
                             ));
@@ -494,14 +524,11 @@ impl Parser {
                     span: Span::new(start, end),
                 }))
             }
-            (other, span) => Err(ParseErrorKind::expected_ast(
-                (other, span),
-                AstType::Expression,
-            )),
+            (other, span) => Err(ParseError::expected_ast((other, span), AstType::Expression)),
         }
     }
 
-    fn parse_block(&mut self) -> Result<Block, ParseErrorKind> {
+    fn parse_block(&mut self) -> Result<Block, ParseError> {
         let (_, Span { start, .. }) = self.eat_token_match_type(Token::BraceOpen)?;
         let last_expr = self.parse_expr()?;
         let (_, Span { end, .. }) = self.eat_token_match_type(Token::BraceClose)?;
@@ -512,7 +539,7 @@ impl Parser {
         })
     }
 
-    fn parse_function(&mut self) -> Result<Function, ParseErrorKind> {
+    fn parse_function(&mut self) -> Result<Function, ParseError> {
         let (_, Span { start, .. }) = self.eat_token_match_type(Token::Fn)?;
         let (name, name_span) = self.eat_identifier()?;
         let _ = self.eat_token_match_type(Token::ParenOpen)?;
@@ -537,13 +564,13 @@ impl Parser {
                         (ParseType::Unit(Span::new(start, end)), false)
                     }
                     [(token, span), _] => {
-                        return Err(ParseErrorKind::expected_ast((token, span), AstType::Type));
+                        return Err(ParseError::expected_ast((token, span), AstType::Type));
                     }
                 }
             }
             (Token::BraceOpen, _) => (ParseType::Unit(paren_close_span + 1), true),
             (token, span) => {
-                return Err(ParseErrorKind::unexpected_token(
+                return Err(ParseError::unexpected_token(
                     (token, span),
                     &[Token::Arrow, Token::BraceOpen],
                 ));
@@ -564,7 +591,7 @@ impl Parser {
         })
     }
 
-    pub fn parse_program(mut self) -> Result<Ast, Vec<ParseErrorKind>> {
+    pub fn parse_program(mut self) -> Result<Ast, Vec<ParseError>> {
         let function = match self.parse_function() {
             Ok(function) => function,
             Err(first_error) => {
@@ -595,35 +622,135 @@ enum Func {
 }
 
 /// Currently includes built in types only
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ty {
+    Unit,
     Int,
 }
 
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Ty::Unit => f.write_str("`()` [unit type]"),
+            Ty::Int => f.write_str("`int`"),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Scope {
-    functions: HashMap<InternedString, Func>,
-    _types: HashMap<InternedString, Ty>,
+    functions: Arc<HashMap<InternedString, Func>>,
+    types: Arc<HashMap<InternedString, Ty>>,
 
     visted_builtin_functions: Arc<ConcurrentVec<Func>>,
     interner: Arc<ThreadedRodeo>,
 }
 
+#[derive(Debug)]
+enum TypeError {
+    FunctionReturnTypeMismatch {
+        expected: (Ty, Span),
+        is_default: bool,
+        found: (Ty, Span),
+    },
+}
+
+impl TypeError {
+    fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+        match &self {
+            TypeError::FunctionReturnTypeMismatch {
+                expected: (expected, expected_span),
+                is_default,
+                found: (found, found_span),
+            } => {
+                use fmt::Write;
+
+                let mut return_type_label = format!("expected {}", expected);
+                if *is_default {
+                    let _ = write!(&mut return_type_label, " because of default return type");
+                }
+
+                Some(Box::new(
+                    [
+                        miette::LabeledSpan::new_primary_with_span(
+                            Some(format!("expected {expected}, found {found}")),
+                            *found_span,
+                        ),
+                        miette::LabeledSpan::new_with_span(Some(return_type_label), *expected_span),
+                    ]
+                    .into_iter(),
+                ))
+            }
+        }
+    }
+}
+
+impl fmt::Display for TypeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TypeError::FunctionReturnTypeMismatch { .. } => f.write_str("mismatched types"),
+        }
+    }
+}
+
+/// To type check a function we:
+/// 1. Make sure the type returned from last expression matches the return type in signature
+fn type_check_function(function: &Function, env: Scope) -> Result<(), TypeError> {
+    let ty = match &function.body.last_expr {
+        Expr::IntLit(_) => Ty::Int,
+        Expr::FunctionCall(function_call_expr) => {
+            let function_type = env.get_func(function_call_expr.name.value);
+
+            let Some(function_type) = function_type else {
+                todo!();
+            };
+
+            match function_type {
+                Func::Add if function_call_expr.args.len() == 2 => Ty::Int,
+                _ => todo!(),
+            }
+        }
+    };
+
+    let Some(return_type) = env.get_type(&function.return_type) else {
+        todo!();
+    };
+
+    if ty != return_type {
+        return Err(TypeError::FunctionReturnTypeMismatch {
+            expected: (return_type, function.return_type.span()),
+            is_default: function.has_default_return_type,
+            found: (ty, function.body.last_expr.span()),
+        });
+    }
+
+    Ok(())
+}
+
 impl Scope {
     pub fn new(interner: Arc<ThreadedRodeo>) -> Self {
         Self {
-            functions: HashMap::from([(interner.get_or_intern("add"), Func::Add)]),
-            _types: HashMap::from([(interner.get_or_intern("int"), Ty::Int)]),
+            functions: Arc::new(HashMap::from([(interner.get_or_intern("add"), Func::Add)])),
+            types: Arc::new(HashMap::from([(interner.get_or_intern("int"), Ty::Int)])),
 
             visted_builtin_functions: Arc::new(ConcurrentVec::new()),
             interner,
         }
     }
 
-    fn get_func(&self, name: InternedString) -> Option<&Func> {
-        self.functions.get(&name)
+    fn get_func(&self, name: InternedString) -> Option<Func> {
+        self.functions.get(&name).copied()
     }
 
     fn mark_visited_function(&self, func: &Func) {
         self.visted_builtin_functions.push(*func);
+    }
+
+    fn get_type(&self, return_type: &ParseType) -> Option<Ty> {
+        match return_type {
+            ParseType::Unit(_) => Some(Ty::Unit),
+            ParseType::Ident(Identifier { value, .. }) => self.types.get(value).copied(),
+        }
     }
 }
 
@@ -653,7 +780,7 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
                     todo!();
                 };
 
-                scope.mark_visited_function(function_to_call);
+                scope.mark_visited_function(&function_to_call);
 
                 match function_to_call {
                     Func::Add => {
@@ -709,20 +836,30 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
     format!("{ecma_ast}")
 }
 
-pub fn compile_to_ecma(source: &str) -> Result<String, Vec<ParseError>> {
+pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
     let interner = Arc::new(ThreadedRodeo::new());
     let lexer = Lexer::new(source, Arc::clone(&interner));
     let tokens = lexer.lex();
     let ast = Parser::new(&tokens).parse_program().map_err(|kind| {
         kind.into_iter()
-            .map(|kind| ParseError {
+            .map(|kind| CompileError {
                 source: source.to_owned(),
-                kind,
+                kind: CompileErrorKind::Parse(kind),
             })
             .collect::<Vec<_>>()
     })?;
+    let env = Scope::new(interner);
+    ast.functions
+        .iter()
+        .try_for_each(|function| type_check_function(function, env.clone()))
+        .map_err(|error| {
+            vec![CompileError {
+                source: source.to_owned(),
+                kind: CompileErrorKind::Type(error),
+            }]
+        })?;
 
-    Ok(generate_ecma(ast, Scope::new(interner)))
+    Ok(generate_ecma(ast, env))
 }
 
 #[cfg(test)]
