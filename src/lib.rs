@@ -341,6 +341,7 @@ impl Parser {
         }
     }
 
+    #[must_use = "use .skip if the tokens aren't needed"]
     fn next(&mut self) -> (Token, Span) {
         match self.peek() {
             (token @ Token::Eof, span) => (token, span),
@@ -351,11 +352,29 @@ impl Parser {
         }
     }
 
+    fn skip(&mut self, count: usize) {
+        self.position += count;
+    }
+
+    #[must_use = "use .skip if the tokens aren't needed"]
     fn peek(&self) -> (Token, Span) {
-        self.tokens
-            .get(self.position)
-            .map(|(token, span)| (*token, *span))
-            .unwrap_or((Token::Eof, Span::out_of_bound()))
+        self.peek_n::<1>()[0]
+    }
+
+    #[must_use = "use .skip if the tokens aren't needed"]
+    fn peek_n<const N: usize>(&self) -> [(Token, Span); N] {
+        let mut count = 0;
+        [(); N].map(|_| {
+            let peeked = self
+                .tokens
+                .get(self.position + count)
+                .map(|(token, span)| (*token, *span))
+                .unwrap_or((Token::Eof, Span::out_of_bound()));
+
+            count += 1;
+
+            peeked
+        })
     }
 
     fn end_of_output(&self) -> bool {
@@ -399,7 +418,7 @@ impl Parser {
                     return Ok(());
                 }
                 _ => {
-                    self.position += 1;
+                    self.skip(1);
                     continue;
                 }
             }
@@ -424,7 +443,7 @@ impl Parser {
 
                 let end = loop {
                     if let (Token::ParenClose, Span { end, .. }) = self.peek() {
-                        self.position += 1;
+                        self.skip(1);
 
                         break end;
                     }
