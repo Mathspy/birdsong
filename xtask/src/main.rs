@@ -4,7 +4,7 @@ use std::{
     env, fmt, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitCode, Stdio},
     sync::mpsc,
     thread,
     time::Instant,
@@ -306,7 +306,7 @@ fn test_file(test_content: &str) -> RunResult {
     }
 }
 
-fn run_tests() {
+fn run_tests() -> ExitCode {
     let test_runner_start_time = Instant::now();
     let tests_dir = dir_from_root("tests");
 
@@ -347,7 +347,7 @@ fn run_tests() {
     })
     .expect("TODO");
 
-    if results.passing != total_test_count {
+    if results.total() != total_test_count {
         // If any of the test threads panic, the above scoped thread spawner would also panic
         // because we don't join on any of those threads, this is fine for now, those threads should
         // NOT panic and if they are then we really should be fixing them
@@ -362,17 +362,38 @@ fn run_tests() {
 
     terminal::clear_and_reset_cursor();
     println!("{results}\n\nin {:.3}s", test_run_time.as_secs_f32());
+
+    if results.failing > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 #[derive(Default)]
 #[must_use]
 struct ResultsSummary {
     passing: usize,
+    failing: usize,
 
     /// Sub-count of new that represents a new test output the user accepted
     new: usize,
     /// Sub-count of passing that represents an update the user accepted
     updated: usize,
+}
+
+impl ResultsSummary {
+    fn total(&self) -> usize {
+        self.passing + self.failing
+    }
+
+    fn percentage_passing(&self) -> f64 {
+        ((self.passing as f64) / (self.total() as f64)) * 100.0
+    }
+
+    fn percentage_failing(&self) -> f64 {
+        ((self.failing as f64) / (self.total() as f64)) * 100.0
+    }
 }
 
 impl fmt::Display for ResultsSummary {
@@ -381,8 +402,9 @@ impl fmt::Display for ResultsSummary {
             f,
             "Summary:
 
-    Passing: {}",
+    Passing: {}/{}",
             self.passing,
+            self.total(),
         )?;
         if self.new > 0 {
             write!(f, " (new: {})", self.new)?;
@@ -390,7 +412,16 @@ impl fmt::Display for ResultsSummary {
         if self.updated > 0 {
             write!(f, " (updated: {})", self.updated)?;
         }
-        write!(f, " [100%]")?;
+        write!(f, " [{:.2}%]", self.percentage_passing())?;
+
+        write!(
+            f,
+            "
+    Failing: {}/{} [{:.2}%]",
+            self.failing,
+            self.total(),
+            self.percentage_failing()
+        )?;
 
         Ok(())
     }
@@ -458,7 +489,8 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
         };
 
         if !accepted {
-            todo!();
+            results.failing += 1;
+            continue;
         }
 
         result_to_save_on_accept.save(test);
@@ -474,12 +506,18 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
     results
 }
 
-fn main() {
+fn main() -> ExitCode {
     let command = env::args().nth(1);
 
     match command.as_deref() {
         Some("test") => run_tests(),
-        Some(other) => eprintln!("Unknown command: {other}"),
-        None => eprintln!("Must provide command"),
+        Some(other) => {
+            eprintln!("Unknown command: {other}");
+            ExitCode::FAILURE
+        }
+        None => {
+            eprintln!("Must provide command");
+            ExitCode::FAILURE
+        }
     }
 }
