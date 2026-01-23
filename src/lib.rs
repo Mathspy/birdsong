@@ -154,7 +154,7 @@ pub struct Identifier {
 
 #[derive(Debug, PartialEq)]
 pub struct FunctionCallExpr {
-    pub name: Identifier,
+    pub callee: Expr,
     pub args: Vec<Expr>,
 
     pub span: Span,
@@ -164,7 +164,8 @@ pub struct FunctionCallExpr {
 pub enum Expr {
     UnitLit(UnitLitExpr),
     IntLit(IntLitExpr),
-    FunctionCall(FunctionCallExpr),
+    Identifier(Identifier),
+    FunctionCall(Box<FunctionCallExpr>),
 }
 
 impl Expr {
@@ -172,6 +173,7 @@ impl Expr {
         match self {
             Expr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
             Expr::IntLit(int_lit_expr) => int_lit_expr.span,
+            Expr::Identifier(identifier) => identifier.span,
             Expr::FunctionCall(function_call_expr) => function_call_expr.span,
         }
     }
@@ -493,49 +495,61 @@ impl Parser {
                 (other, _) => Err(ParseError::expected_ast((other, span), AstType::Expression)),
             },
             (Token::Ident(ident), ident_span @ Span { start, .. }) => {
-                match self.eat_token_match_type(Token::ParenOpen) {
-                    Ok(_) => {}
-                    Err(EatError { found, span, .. }) => {
-                        return Err(ParseError::expected_ast((found, span), AstType::Identifier));
-                    }
-                };
+                let mut expr = Expr::Identifier(Identifier {
+                    value: ident,
+                    span: ident_span,
+                });
 
-                let mut args = Vec::new();
-
-                let end = loop {
-                    if let (Token::ParenClose, Span { end, .. }) = self.peek() {
-                        self.skip(1);
-
-                        break end;
+                loop {
+                    // If the first token isn't `(` then the expression is done and we can return
+                    //
+                    // In the case that there was no `(` then the "callee" is just an identifier expression
+                    if self.eat_token_match_type(Token::ParenOpen).is_err() {
+                        return Ok(expr);
                     }
 
-                    let arg = self.parse_expr()?;
-                    args.push(arg);
+                    let mut args = Vec::new();
 
-                    match self.next() {
-                        (Token::Comma, _) => {
-                            continue;
-                        }
-                        (Token::ParenClose, Span { end, .. }) => {
+                    let end = loop {
+                        if let (Token::ParenClose, Span { end, .. }) = self.peek() {
+                            self.skip(1);
+
                             break end;
                         }
-                        (other, span) => {
-                            return Err(ParseError::unexpected_token(
-                                (other, span),
-                                &[Token::Comma, Token::ParenClose],
-                            ));
-                        }
-                    }
-                };
 
-                Ok(Expr::FunctionCall(FunctionCallExpr {
-                    name: Identifier {
-                        value: ident,
-                        span: ident_span,
-                    },
-                    args,
-                    span: Span::new(start, end),
-                }))
+                        let arg = self.parse_expr()?;
+                        args.push(arg);
+
+                        match self.next() {
+                            (Token::Comma, _) => {
+                                continue;
+                            }
+                            (Token::ParenClose, Span { end, .. }) => {
+                                break end;
+                            }
+                            (other, span) => {
+                                return Err(ParseError::unexpected_token(
+                                    (other, span),
+                                    &[Token::Comma, Token::ParenClose],
+                                ));
+                            }
+                        }
+                    };
+
+                    expr = Expr::FunctionCall(Box::new(FunctionCallExpr {
+                        callee: expr,
+                        args,
+                        span: Span::new(start, end),
+                    }));
+
+                    match self.peek() {
+                        (Token::BraceClose, _) => break,
+                        (Token::ParenOpen, _) => continue,
+                        _ => todo!("i don't know lol"),
+                    }
+                }
+
+                Ok(expr)
             }
             (other, span) => Err(ParseError::expected_ast((other, span), AstType::Expression)),
         }
@@ -634,34 +648,59 @@ enum Func {
     Add,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FuncSignature {
-    args: Vec<Ty>,
-    return_type: Ty,
+    arg: Box<Ty>,
+    return_type: Box<Ty>,
 }
 
 impl Func {
     fn signature(&self) -> FuncSignature {
         match self {
             Func::Add => FuncSignature {
-                args: vec![Ty::Int, Ty::Int],
-                return_type: Ty::Int,
+                arg: Box::new(Ty::Int),
+                return_type: Box::new(Ty::Fn(FuncSignature {
+                    arg: Box::new(Ty::Int),
+                    return_type: Box::new(Ty::Int),
+                })),
             },
         }
     }
 }
 
 /// Currently includes built in types only
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Ty {
     Unit,
     Int,
+    Fn(FuncSignature),
 }
 
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Ty::Unit => f.write_str("`()` [unit type]"),
-            Ty::Int => f.write_str("`int`"),
+            Ty::Unit => {
+                if f.alternate() {
+                    f.write_str("()")
+                } else {
+                    f.write_str("`()` [unit type]")
+                }
+            }
+            Ty::Int => {
+                if f.alternate() {
+                    f.write_str("int")
+                } else {
+                    f.write_str("`int`")
+                }
+            }
+            Ty::Fn(FuncSignature { arg, return_type }) => {
+                f.write_str("`fn(")?;
+                write!(f, "{:#}", arg)?;
+                f.write_str(") -> ")?;
+                write!(f, "{:#}`", return_type)?;
+
+                Ok(())
+            }
         }
     }
 }
@@ -769,53 +808,63 @@ fn type_check_expr(expr: &Expr, env: &Scope, errors: &ConcurrentVec<TypeError>) 
     match expr {
         Expr::UnitLit(_) => Some(Ty::Unit),
         Expr::IntLit(_) => Some(Ty::Int),
+        Expr::Identifier(_) => todo!(),
         Expr::FunctionCall(function_call_expr) => {
-            let function_type = env.get_func(function_call_expr.name.value);
+            let function_type = match &function_call_expr.callee {
+                Expr::UnitLit(_) | Expr::IntLit(_) => todo!(),
+                Expr::Identifier(identifier) => {
+                    let function_type = env.get_func(identifier.value);
 
-            let Some(function_type) = function_type else {
-                errors.push(TypeError::UnknownFunction {
-                    unknown: env
-                        .interner
-                        .resolve(&function_call_expr.name.value)
-                        .to_owned(),
-                    span: function_call_expr.name.span,
-                });
-                return None;
-            };
-
-            let args_types = function_call_expr
-                .args
-                .iter()
-                .map(|expr| Some((type_check_expr(expr, env, errors)?, expr.span())))
-                .collect::<Vec<Option<_>>>();
-
-            let signature = function_type.signature();
-
-            if signature.args.len() != args_types.len() {
-                todo!("currying will be here");
-            }
-
-            signature
-                .args
-                .iter()
-                .zip(args_types)
-                .for_each(|(signature_type, result)| {
-                    let (actual_type, arg_span) = match result {
-                        Some((actual_type, arg_span)) => (actual_type, arg_span),
-                        None => return,
+                    let Some(function_type) = function_type else {
+                        errors.push(TypeError::UnknownFunction {
+                            unknown: env.interner.resolve(&identifier.value).to_owned(),
+                            span: function_call_expr.callee.span(),
+                        });
+                        return None;
                     };
 
-                    if *signature_type != actual_type {
-                        errors.push(TypeError::ArgumentTypeMismatch {
-                            call: function_call_expr.name.span,
-                            arg: arg_span,
-                            expected: Ty::Int,
-                            found: actual_type,
-                        });
-                    }
-                });
+                    Ty::Fn(function_type.signature())
+                }
+                expr @ Expr::FunctionCall(_) => match type_check_expr(expr, env, errors)? {
+                    Ty::Unit => todo!(),
+                    Ty::Int => todo!(),
+                    ty @ Ty::Fn(_) => ty,
+                },
+            };
 
-            Some(signature.return_type)
+            let mut args_types = function_call_expr
+                .args
+                .iter()
+                .map(|expr| Some((type_check_expr(expr, env, errors)?, expr.span())));
+
+            let mut function_type = function_type;
+            let remainder = loop {
+                match (function_type, args_types.next()) {
+                    (Ty::Fn(func_signature), Some(arg_inferred_type)) => {
+                        match arg_inferred_type {
+                            Some((actual_type, arg_span)) if *func_signature.arg != actual_type => {
+                                errors.push(TypeError::ArgumentTypeMismatch {
+                                    call: function_call_expr.callee.span(),
+                                    arg: arg_span,
+                                    expected: Ty::Int,
+                                    found: actual_type,
+                                });
+                            }
+                            Some(_) | None => {
+                                // The argument type matches the signature or we couldn't infer the
+                                // argument type due to an error, we can keep going without doing
+                                // anything
+                            }
+                        };
+
+                        function_type = *func_signature.return_type;
+                    }
+                    (ty, None) => break ty,
+                    (_, Some(_)) => todo!("too many arguments"),
+                }
+            };
+
+            Some(remainder)
         }
     }
 }
@@ -876,7 +925,7 @@ impl Scope {
     fn get_type(&self, return_type: &ParseType) -> Option<Ty> {
         match return_type {
             ParseType::Unit(_) => Some(Ty::Unit),
-            ParseType::Ident(Identifier { value, .. }) => self.types.get(value).copied(),
+            ParseType::Ident(Identifier { value, .. }) => self.types.get(value).cloned(),
         }
     }
 }
@@ -906,30 +955,32 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
             Expr::IntLit(int) => {
                 EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral::Int(int.value)))
             }
+            Expr::Identifier(identifier) => {
+                EcmaExpression::IdentifierExpression(Box::new(EcmaIdentifierExpression {
+                    id: scope.interner.resolve(&identifier.value).to_owned().into(),
+                }))
+            }
             Expr::FunctionCall(function_call_expr) => {
-                let Some(function_to_call) = scope.get_func(function_call_expr.name.value) else {
-                    todo!();
-                };
+                if let Expr::Identifier(identifier) = &function_call_expr.callee {
+                    let Some(function_to_call) = scope.get_func(identifier.value) else {
+                        unreachable!("TODO why it's unreachable");
+                    };
 
-                scope.mark_visited_function(&function_to_call);
+                    scope.mark_visited_function(&function_to_call);
+                }
+
+                let expression = generate_ecma_from_expr(&function_call_expr.callee, scope);
 
                 function_call_expr
                     .args
                     .iter()
                     .map(|argument| vec![generate_ecma_from_expr(argument, scope)])
-                    .fold(
-                        EcmaExpression::IdentifierExpression(Box::new(EcmaIdentifierExpression {
-                            id: match function_to_call {
-                                Func::Add => Cow::from("add"),
-                            },
-                        })),
-                        |callee, argument| {
-                            EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
-                                callee,
-                                arguments: argument,
-                            }))
-                        },
-                    )
+                    .fold(expression, |callee, argument| {
+                        EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
+                            callee,
+                            arguments: argument,
+                        }))
+                    })
             }
         }
     }
@@ -1122,11 +1173,11 @@ fn test() --> int {
                     }),
                     has_default_return_type: false,
                     body: Block {
-                        last_expr: Expr::FunctionCall(FunctionCallExpr {
-                            name: Identifier {
+                        last_expr: Expr::FunctionCall(Box::new(FunctionCallExpr {
+                            callee: Expr::Identifier(Identifier {
                                 value: interner.get("add").unwrap(),
                                 span: Span::new(23, 26)
-                            },
+                            }),
                             args: vec![
                                 Expr::IntLit(IntLitExpr {
                                     value: 4,
@@ -1139,7 +1190,7 @@ fn test() --> int {
                             ],
 
                             span: Span::new(23, 32),
-                        }),
+                        })),
 
                         span: Span::new(17, 34),
                     },
