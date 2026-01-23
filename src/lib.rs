@@ -226,13 +226,13 @@ impl ParseErrorKind {
                 let last = len - 1;
                 let _ = write!(expected_string, "expected one of",);
                 for (index, token) in expected.iter().enumerate() {
-                    let _ = write!(expected_string, "{token}");
+                    let _ = write!(expected_string, " {token}");
 
-                    if index > 0 {
+                    if index < last {
                         let _ = write!(expected_string, ", ");
 
-                        if index == last {
-                            let _ = write!(expected_string, "or ");
+                        if index == last - 1 {
+                            let _ = write!(expected_string, "or");
                         }
                     }
                 }
