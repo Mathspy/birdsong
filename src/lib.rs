@@ -765,28 +765,29 @@ impl fmt::Display for TypeError {
 /// 1. Typecheck all its subexpression
 /// 2. Typecheck it itself
 /// 3. Return the final type that we inferred it to be
-fn type_check_expr(expr: &Expr, env: &Scope) -> Result<Ty, TypeError> {
+fn type_check_expr(expr: &Expr, env: &Scope, errors: &ConcurrentVec<TypeError>) -> Option<Ty> {
     match expr {
-        Expr::UnitLit(_) => Ok(Ty::Unit),
-        Expr::IntLit(_) => Ok(Ty::Int),
+        Expr::UnitLit(_) => Some(Ty::Unit),
+        Expr::IntLit(_) => Some(Ty::Int),
         Expr::FunctionCall(function_call_expr) => {
             let function_type = env.get_func(function_call_expr.name.value);
 
             let Some(function_type) = function_type else {
-                return Err(TypeError::UnknownFunction {
+                errors.push(TypeError::UnknownFunction {
                     unknown: env
                         .interner
                         .resolve(&function_call_expr.name.value)
                         .to_owned(),
                     span: function_call_expr.name.span,
                 });
+                return None;
             };
 
             let args_types = function_call_expr
                 .args
                 .iter()
-                .map(|expr| Ok((type_check_expr(expr, env)?, expr.span())))
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|expr| Some((type_check_expr(expr, env, errors)?, expr.span())))
+                .collect::<Vec<Option<_>>>();
 
             let signature = function_type.signature();
 
@@ -794,21 +795,27 @@ fn type_check_expr(expr: &Expr, env: &Scope) -> Result<Ty, TypeError> {
                 todo!("currying will be here");
             }
 
-            if let Some((_, (found_type, arg_span))) = signature
+            signature
                 .args
                 .iter()
-                .zip(args_types.iter())
-                .find(|(signature_type, (actual_type, _))| *signature_type != actual_type)
-            {
-                return Err(TypeError::ArgumentTypeMismatch {
-                    call: function_call_expr.name.span,
-                    arg: *arg_span,
-                    expected: Ty::Int,
-                    found: *found_type,
-                });
-            }
+                .zip(args_types)
+                .for_each(|(signature_type, result)| {
+                    let (actual_type, arg_span) = match result {
+                        Some((actual_type, arg_span)) => (actual_type, arg_span),
+                        None => return,
+                    };
 
-            Ok(signature.return_type)
+                    if *signature_type != actual_type {
+                        errors.push(TypeError::ArgumentTypeMismatch {
+                            call: function_call_expr.name.span,
+                            arg: arg_span,
+                            expected: Ty::Int,
+                            found: actual_type,
+                        });
+                    }
+                });
+
+            Some(signature.return_type)
         }
     }
 }
@@ -816,19 +823,32 @@ fn type_check_expr(expr: &Expr, env: &Scope) -> Result<Ty, TypeError> {
 /// To type check a function we:
 /// 1. Make sure the type returned from last expression matches the return type in signature
 /// 2. Type check all subexpressions inside the function
-fn type_check_function(function: &Function, env: &Scope) -> Result<(), TypeError> {
-    let ty = type_check_expr(&function.body.last_expr, env)?;
+fn type_check_function(
+    function: &Function,
+    env: &Scope,
+) -> Result<(), Box<ConcurrentVec<TypeError>>> {
+    let errors = Box::new(ConcurrentVec::new());
+
+    let ty = type_check_expr(&function.body.last_expr, env, &errors);
 
     let Some(return_type) = env.get_type(&function.return_type) else {
         todo!();
     };
 
+    let Some(ty) = ty else {
+        return Err(errors);
+    };
+
     if ty != return_type {
-        return Err(TypeError::FunctionReturnTypeMismatch {
+        errors.push(TypeError::FunctionReturnTypeMismatch {
             expected: (return_type, function.return_type.span()),
             is_default: function.has_default_return_type,
             found: (ty, function.body.last_expr.span()),
         });
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
     }
 
     Ok(())
@@ -955,11 +975,14 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
     ast.functions
         .iter()
         .try_for_each(|function| type_check_function(function, &env))
-        .map_err(|error| {
-            vec![CompileError {
-                source: source.to_owned(),
-                kind: CompileErrorKind::Type(error),
-            }]
+        .map_err(|errors| {
+            errors
+                .into_iter()
+                .map(|error| CompileError {
+                    source: source.to_owned(),
+                    kind: CompileErrorKind::Type(error),
+                })
+                .collect::<Vec<_>>()
         })?;
 
     Ok(generate_ecma(ast, env))
