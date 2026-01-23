@@ -634,6 +634,22 @@ enum Func {
     Add,
 }
 
+struct FuncSignature {
+    args: Vec<Ty>,
+    return_type: Ty,
+}
+
+impl Func {
+    fn signature(&self) -> FuncSignature {
+        match self {
+            Func::Add => FuncSignature {
+                args: vec![Ty::Int, Ty::Int],
+                return_type: Ty::Int,
+            },
+        }
+    }
+}
+
 /// Currently includes built in types only
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ty {
@@ -772,21 +788,27 @@ fn type_check_expr(expr: &Expr, env: &Scope) -> Result<Ty, TypeError> {
                 .map(|expr| Ok((type_check_expr(expr, env)?, expr.span())))
                 .collect::<Result<Vec<_>, _>>()?;
 
-            match function_type {
-                Func::Add if function_call_expr.args.len() == 2 => {
-                    if let Some((found, span)) = args_types.iter().find(|(ty, _)| *ty != Ty::Int) {
-                        return Err(TypeError::ArgumentTypeMismatch {
-                            call: function_call_expr.name.span,
-                            arg: *span,
-                            expected: Ty::Int,
-                            found: *found,
-                        });
-                    };
+            let signature = function_type.signature();
 
-                    Ok(Ty::Int)
-                }
-                _ => todo!(),
+            if signature.args.len() != args_types.len() {
+                todo!("currying will be here");
             }
+
+            if let Some((_, (found_type, arg_span))) = signature
+                .args
+                .iter()
+                .zip(args_types.iter())
+                .find(|(signature_type, (actual_type, _))| *signature_type != actual_type)
+            {
+                return Err(TypeError::ArgumentTypeMismatch {
+                    call: function_call_expr.name.span,
+                    arg: *arg_span,
+                    expected: Ty::Int,
+                    found: *found_type,
+                });
+            }
+
+            Ok(signature.return_type)
         }
     }
 }
@@ -871,31 +893,23 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
 
                 scope.mark_visited_function(&function_to_call);
 
-                match function_to_call {
-                    Func::Add => {
-                        if function_call_expr.args.len() != 2 {
-                            todo!();
-                        }
-
-                        EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
-                            callee: EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
-                                callee: EcmaExpression::IdentifierExpression(Box::new(
-                                    EcmaIdentifierExpression {
-                                        id: Cow::from("add"),
-                                    },
-                                )),
-                                arguments: vec![generate_ecma_from_expr(
-                                    function_call_expr.args.first().unwrap(),
-                                    scope,
-                                )],
-                            })),
-                            arguments: vec![generate_ecma_from_expr(
-                                function_call_expr.args.get(1).unwrap(),
-                                scope,
-                            )],
-                        }))
-                    }
-                }
+                function_call_expr
+                    .args
+                    .iter()
+                    .map(|argument| vec![generate_ecma_from_expr(argument, scope)])
+                    .fold(
+                        EcmaExpression::IdentifierExpression(Box::new(EcmaIdentifierExpression {
+                            id: match function_to_call {
+                                Func::Add => Cow::from("add"),
+                            },
+                        })),
+                        |callee, argument| {
+                            EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
+                                callee,
+                                arguments: argument,
+                            }))
+                        },
+                    )
             }
         }
     }
