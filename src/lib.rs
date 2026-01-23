@@ -141,6 +141,11 @@ pub struct IntLitExpr {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct UnitLitExpr {
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Identifier {
     value: InternedString,
 
@@ -157,6 +162,7 @@ pub struct FunctionCallExpr {
 
 #[derive(Debug, PartialEq)]
 pub enum Expr {
+    UnitLit(UnitLitExpr),
     IntLit(IntLitExpr),
     FunctionCall(FunctionCallExpr),
 }
@@ -164,6 +170,7 @@ pub enum Expr {
 impl Expr {
     fn span(&self) -> Span {
         match self {
+            Expr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
             Expr::IntLit(int_lit_expr) => int_lit_expr.span,
             Expr::FunctionCall(function_call_expr) => function_call_expr.span,
         }
@@ -479,6 +486,12 @@ impl Parser {
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
         match self.next() {
             (Token::Int(int), span) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
+            (Token::ParenOpen, span @ Span { start, .. }) => match self.next() {
+                (Token::ParenClose, Span { end, .. }) => Ok(Expr::UnitLit(UnitLitExpr {
+                    span: Span::new(start, end),
+                })),
+                (other, _) => Err(ParseError::expected_ast((other, span), AstType::Expression)),
+            },
             (Token::Ident(ident), ident_span @ Span { start, .. }) => {
                 match self.eat_token_match_type(Token::ParenOpen) {
                     Ok(_) => {}
@@ -653,6 +666,17 @@ enum TypeError {
         is_default: bool,
         found: (Ty, Span),
     },
+    UnknownFunction {
+        unknown: String,
+        span: Span,
+    },
+    ArgumentTypeMismatch {
+        call: Span,
+        arg: Span,
+        expected: Ty,
+        found: Ty,
+        // TODO: Get the span of the function definition here too maybe
+    },
 }
 
 impl TypeError {
@@ -681,6 +705,30 @@ impl TypeError {
                     .into_iter(),
                 ))
             }
+            TypeError::UnknownFunction { span, .. } => Some(Box::new(std::iter::once(
+                miette::LabeledSpan::new_primary_with_span(
+                    Some("not found in this scope".to_owned()),
+                    *span,
+                ),
+            ))),
+            TypeError::ArgumentTypeMismatch {
+                call,
+                arg,
+                expected,
+                found,
+            } => Some(Box::new(
+                [
+                    miette::LabeledSpan::new_primary_with_span(
+                        Some(format!("expected {expected} but found {found}")),
+                        *arg,
+                    ),
+                    miette::LabeledSpan::new_with_span(
+                        Some("arguments to this function are incorrect".to_owned()),
+                        *call,
+                    ),
+                ]
+                .into_iter(),
+            )),
         }
     }
 }
@@ -688,29 +736,66 @@ impl TypeError {
 impl fmt::Display for TypeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TypeError::FunctionReturnTypeMismatch { .. } => f.write_str("mismatched types"),
+            TypeError::FunctionReturnTypeMismatch { .. }
+            | TypeError::ArgumentTypeMismatch { .. } => f.write_str("mismatched types"),
+            TypeError::UnknownFunction { unknown, .. } => {
+                write!(f, "cannot find function `{unknown}` in this scope")
+            }
+        }
+    }
+}
+
+/// To type check an expression we:
+/// 1. Typecheck all its subexpression
+/// 2. Typecheck it itself
+/// 3. Return the final type that we inferred it to be
+fn type_check_expr(expr: &Expr, env: &Scope) -> Result<Ty, TypeError> {
+    match expr {
+        Expr::UnitLit(_) => Ok(Ty::Unit),
+        Expr::IntLit(_) => Ok(Ty::Int),
+        Expr::FunctionCall(function_call_expr) => {
+            let function_type = env.get_func(function_call_expr.name.value);
+
+            let Some(function_type) = function_type else {
+                return Err(TypeError::UnknownFunction {
+                    unknown: env
+                        .interner
+                        .resolve(&function_call_expr.name.value)
+                        .to_owned(),
+                    span: function_call_expr.name.span,
+                });
+            };
+
+            let args_types = function_call_expr
+                .args
+                .iter()
+                .map(|expr| Ok((type_check_expr(expr, env)?, expr.span())))
+                .collect::<Result<Vec<_>, _>>()?;
+
+            match function_type {
+                Func::Add if function_call_expr.args.len() == 2 => {
+                    if let Some((found, span)) = args_types.iter().find(|(ty, _)| *ty != Ty::Int) {
+                        return Err(TypeError::ArgumentTypeMismatch {
+                            call: function_call_expr.name.span,
+                            arg: *span,
+                            expected: Ty::Int,
+                            found: *found,
+                        });
+                    };
+
+                    Ok(Ty::Int)
+                }
+                _ => todo!(),
+            }
         }
     }
 }
 
 /// To type check a function we:
 /// 1. Make sure the type returned from last expression matches the return type in signature
-fn type_check_function(function: &Function, env: Scope) -> Result<(), TypeError> {
-    let ty = match &function.body.last_expr {
-        Expr::IntLit(_) => Ty::Int,
-        Expr::FunctionCall(function_call_expr) => {
-            let function_type = env.get_func(function_call_expr.name.value);
-
-            let Some(function_type) = function_type else {
-                todo!();
-            };
-
-            match function_type {
-                Func::Add if function_call_expr.args.len() == 2 => Ty::Int,
-                _ => todo!(),
-            }
-        }
-    };
+/// 2. Type check all subexpressions inside the function
+fn type_check_function(function: &Function, env: &Scope) -> Result<(), TypeError> {
+    let ty = type_check_expr(&function.body.last_expr, env)?;
 
     let Some(return_type) = env.get_type(&function.return_type) else {
         todo!();
@@ -772,6 +857,10 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
 
     fn generate_ecma_from_expr(expr: &Expr, scope: &Scope) -> EcmaExpression {
         match expr {
+            // TODO: Is this the best we can convert the unit type to?
+            // Technically null occupies a similar role to the unit type, a type which is inhabited
+            // by only one value.
+            Expr::UnitLit(_) => EcmaExpression::NullExpression,
             Expr::IntLit(int) => {
                 EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral::Int(int.value)))
             }
@@ -851,7 +940,7 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
     let env = Scope::new(interner);
     ast.functions
         .iter()
-        .try_for_each(|function| type_check_function(function, env.clone()))
+        .try_for_each(|function| type_check_function(function, &env))
         .map_err(|error| {
             vec![CompileError {
                 source: source.to_owned(),

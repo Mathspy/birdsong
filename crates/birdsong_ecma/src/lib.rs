@@ -172,6 +172,7 @@ impl Display for EcmaDeclarationStatement {
 }
 
 pub enum EcmaExpression {
+    NullExpression,
     CallExpression(Box<EcmaCallExpression>),
     ArrowFunctionExpression(Box<EcmaArrowFunctionExpression>),
     NumericLiteral(Box<EcmaNumericLiteral>),
@@ -182,6 +183,7 @@ pub enum EcmaExpression {
 impl Display for EcmaExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            EcmaExpression::NullExpression => f.write_str("null"),
             EcmaExpression::CallExpression(ecma_call_expression) => ecma_call_expression.fmt(f),
             EcmaExpression::ArrowFunctionExpression(ecma_arrow_function_expression) => {
                 ecma_arrow_function_expression.fmt(f)

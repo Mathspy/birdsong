@@ -1,0 +1,15 @@
+fn test() -> int {
+    add((), 5)
+}
+----------------------------------------
+---------------ERRORS-------------------
+  × mismatched types
+   ╭─[2:9]
+ 1 │ fn test() -> int {
+ 2 │     add((), 5)
+   ·     ─┬─ ─┬
+   ·      │   ╰── expected `int` but found `()` [unit type]
+   ·      ╰── arguments to this function are incorrect
+ 3 │ }
+   ╰────
+----------------------------------------

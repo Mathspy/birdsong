@@ -1,0 +1,14 @@
+fn test() -> int {
+    what(4, 5)
+}
+----------------------------------------
+---------------ERRORS-------------------
+  × cannot find function `what` in this scope
+   ╭─[2:5]
+ 1 │ fn test() -> int {
+ 2 │     what(4, 5)
+   ·     ──┬─
+   ·       ╰── not found in this scope
+ 3 │ }
+   ╰────
+----------------------------------------
