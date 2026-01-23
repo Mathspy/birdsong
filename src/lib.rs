@@ -28,6 +28,14 @@ impl Span {
     }
 }
 
+impl std::ops::Add<usize> for Span {
+    type Output = Span;
+
+    fn add(self, rhs: usize) -> Self::Output {
+        Span::new(self.start + rhs, self.end + rhs)
+    }
+}
+
 impl From<std::ops::Range<usize>> for Span {
     fn from(value: std::ops::Range<usize>) -> Self {
         Self {
@@ -160,10 +168,18 @@ pub struct Block {
     pub span: Span,
 }
 
+// TODO: This is a TERRIBLE name lol. I can't think of anything better right now
+#[derive(Debug, PartialEq)]
+pub enum ParseType {
+    Unit(Span),
+    Ident(Identifier),
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Function {
     pub name: Identifier,
-    pub return_type: Identifier,
+    pub return_type: ParseType,
+    pub has_default_return_type: bool,
     pub body: Block,
 
     pub span: Span,
@@ -180,6 +196,7 @@ pub struct Ast {
 pub enum AstType {
     Identifier,
     Expression,
+    Type,
 }
 
 impl AstType {
@@ -187,6 +204,7 @@ impl AstType {
         match self {
             AstType::Identifier => "identifier",
             AstType::Expression => "expression",
+            AstType::Type => "type",
         }
     }
 }
@@ -498,10 +516,39 @@ impl Parser {
         let (_, Span { start, .. }) = self.eat_token_match_type(Token::Fn)?;
         let (name, name_span) = self.eat_identifier()?;
         let _ = self.eat_token_match_type(Token::ParenOpen)?;
-        let _ = self.eat_token_match_type(Token::ParenClose)?;
+        let (_, paren_close_span) = self.eat_token_match_type(Token::ParenClose)?;
 
-        let _ = self.eat_token_match_type(Token::Arrow)?;
-        let (return_type, return_type_span) = self.eat_identifier()?;
+        let (return_type, has_default_return_type) = match self.peek() {
+            (Token::Arrow, _) => {
+                let _ = self.eat_token_match_type(Token::Arrow)?;
+
+                match self.peek_n::<2>() {
+                    [(Token::Ident(_), _), _] => {
+                        self.eat_identifier().map(|(value, span)| {
+                            (ParseType::Ident(Identifier { value, span }), false)
+                        })
+                    }?,
+                    [
+                        (Token::ParenOpen, Span { start, .. }),
+                        (Token::ParenClose, Span { end, .. }),
+                    ] => {
+                        self.skip(2);
+
+                        (ParseType::Unit(Span::new(start, end)), false)
+                    }
+                    [(token, span), _] => {
+                        return Err(ParseErrorKind::expected_ast((token, span), AstType::Type));
+                    }
+                }
+            }
+            (Token::BraceOpen, _) => (ParseType::Unit(paren_close_span + 1), true),
+            (token, span) => {
+                return Err(ParseErrorKind::unexpected_token(
+                    (token, span),
+                    &[Token::Arrow, Token::BraceOpen],
+                ));
+            }
+        };
 
         let body = self.parse_block()?;
 
@@ -510,10 +557,8 @@ impl Parser {
                 value: name,
                 span: name_span,
             },
-            return_type: Identifier {
-                value: return_type,
-                span: return_type_span,
-            },
+            return_type,
+            has_default_return_type,
             span: Span::new(start, body.span.end),
             body,
         })
@@ -687,8 +732,8 @@ mod tests {
     use lasso::ThreadedRodeo;
 
     use super::{
-        Ast, Block, Expr, Function, FunctionCallExpr, Identifier, IntLitExpr, Lexer, Parser, Span,
-        Token,
+        Ast, Block, Expr, Function, FunctionCallExpr, Identifier, IntLitExpr, Lexer, ParseType,
+        Parser, Span, Token,
     };
 
     pub const PROGRAM_1: &str = "
@@ -808,10 +853,11 @@ fn test() --> int {
                         value: interner.get("test").unwrap(),
                         span: Span::new(3, 7),
                     },
-                    return_type: Identifier {
+                    return_type: ParseType::Ident(Identifier {
                         value: interner.get("int").unwrap(),
                         span: Span::new(13, 16)
-                    },
+                    }),
+                    has_default_return_type: false,
                     body: Block {
                         last_expr: Expr::FunctionCall(FunctionCallExpr {
                             name: Identifier {

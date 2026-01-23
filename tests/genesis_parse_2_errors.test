@@ -3,11 +3,11 @@ fn test() --> int {
 }
 ----------------------------------------
 ---------------ERRORS-------------------
-  × expected `->` but found `-`
+  × expected one of `->`, or `{` but found `-`
    ╭─[1:11]
  1 │ fn test() --> int {
    ·           ┬
-   ·           ╰── expected `->`
+   ·           ╰── expected one of `->`, or `{`
  2 │     $add(4, 5)
    ╰────
 
