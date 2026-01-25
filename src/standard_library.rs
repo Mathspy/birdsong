@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
 
-use crate::{FuncSignature, Scope, Ty};
+use crate::{Scope, Ty, type_check::FuncSignature};
 
 /// Currently includes built in functions only
 // TODO: This can be moved to type checking once it's not just standard library functions
