@@ -476,3 +476,94 @@ impl Parser {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use lasso::ThreadedRodeo;
+
+    use crate::{
+        lex::Token,
+        parse::{
+            Ast, Block, Expr, Function, FunctionCallExpr, Identifier, IntLitExpr, ParseType, Parser,
+        },
+        span::Span,
+    };
+
+    #[test]
+    fn parsing_genesis() {
+        let interner = Arc::new(ThreadedRodeo::new());
+
+        let tokens = vec![
+            (Token::Fn, Span::new(0, 2)),
+            (
+                Token::Ident(interner.get_or_intern("test")),
+                Span::new(3, 7),
+            ),
+            (Token::ParenOpen, Span::new(7, 8)),
+            (Token::ParenClose, Span::new(8, 9)),
+            (Token::Arrow, Span::new(10, 12)),
+            (
+                Token::Ident(interner.get_or_intern("int")),
+                Span::new(13, 16),
+            ),
+            (Token::BraceOpen, Span::new(17, 18)),
+            (
+                Token::Ident(interner.get_or_intern("add")),
+                Span::new(23, 26),
+            ),
+            (Token::ParenOpen, Span::new(26, 27)),
+            (Token::Int(4), Span::new(27, 28)),
+            (Token::Comma, Span::new(28, 29)),
+            (Token::Int(5), Span::new(30, 31)),
+            (Token::ParenClose, Span::new(31, 32)),
+            (Token::BraceClose, Span::new(33, 34)),
+        ];
+
+        let ast = Parser::new(&tokens).parse_program().unwrap();
+
+        assert_eq!(
+            ast,
+            Ast {
+                functions: vec![Function {
+                    name: Identifier {
+                        value: interner.get("test").unwrap(),
+                        span: Span::new(3, 7),
+                    },
+                    return_type: ParseType::Ident(Identifier {
+                        value: interner.get("int").unwrap(),
+                        span: Span::new(13, 16)
+                    }),
+                    has_default_return_type: false,
+                    body: Block {
+                        last_expr: Expr::FunctionCall(Box::new(FunctionCallExpr {
+                            callee: Expr::Identifier(Identifier {
+                                value: interner.get("add").unwrap(),
+                                span: Span::new(23, 26)
+                            }),
+                            args: vec![
+                                Expr::IntLit(IntLitExpr {
+                                    value: 4,
+                                    span: Span::new(27, 28)
+                                }),
+                                Expr::IntLit(IntLitExpr {
+                                    value: 5,
+                                    span: Span::new(30, 31)
+                                })
+                            ],
+
+                            span: Span::new(23, 32),
+                        })),
+
+                        span: Span::new(17, 34),
+                    },
+
+                    span: Span::new(0, 34),
+                }],
+
+                span: Span::new(0, 34)
+            }
+        );
+    }
+}

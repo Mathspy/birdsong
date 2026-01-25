@@ -88,3 +88,90 @@ impl<'a> Lexer<'a> {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use lasso::ThreadedRodeo;
+
+    use super::Lexer;
+    use crate::{lex::Token, span::Span};
+
+    pub const PROGRAM_1: &str = "
+fn test() -> int {
+    add(4, 5)
+}
+    ";
+
+    pub const BAD_PROGRAM_1: &str = "
+fn test() --> int {
+    add(4, 5)
+}
+    ";
+
+    #[test]
+    fn lexing_genesis() {
+        let interner = Arc::new(ThreadedRodeo::new());
+        let lexer = Lexer::new(PROGRAM_1.trim(), Arc::clone(&interner));
+
+        assert_eq!(
+            lexer.lex(),
+            vec![
+                (Token::Fn, Span::new(0, 2)),
+                (Token::Ident(interner.get("test").unwrap()), Span::new(3, 7)),
+                (Token::ParenOpen, Span::new(7, 8)),
+                (Token::ParenClose, Span::new(8, 9)),
+                (Token::Arrow, Span::new(10, 12)),
+                (
+                    Token::Ident(interner.get("int").unwrap()),
+                    Span::new(13, 16)
+                ),
+                (Token::BraceOpen, Span::new(17, 18)),
+                (
+                    Token::Ident(interner.get("add").unwrap()),
+                    Span::new(23, 26)
+                ),
+                (Token::ParenOpen, Span::new(26, 27)),
+                (Token::Int(4), Span::new(27, 28)),
+                (Token::Comma, Span::new(28, 29)),
+                (Token::Int(5), Span::new(30, 31)),
+                (Token::ParenClose, Span::new(31, 32)),
+                (Token::BraceClose, Span::new(33, 34)),
+            ]
+        );
+    }
+
+    #[test]
+    fn lexing_false_genesis_1() {
+        let interner = Arc::new(ThreadedRodeo::new());
+        let lexer = Lexer::new(BAD_PROGRAM_1.trim(), Arc::clone(&interner));
+
+        assert_eq!(
+            lexer.lex(),
+            vec![
+                (Token::Fn, Span::new(0, 2)),
+                (Token::Ident(interner.get("test").unwrap()), Span::new(3, 7)),
+                (Token::ParenOpen, Span::new(7, 8)),
+                (Token::ParenClose, Span::new(8, 9)),
+                (Token::Unexpected('-'), Span::new(10, 11)),
+                (Token::Arrow, Span::new(11, 13)),
+                (
+                    Token::Ident(interner.get("int").unwrap()),
+                    Span::new(14, 17)
+                ),
+                (Token::BraceOpen, Span::new(18, 19)),
+                (
+                    Token::Ident(interner.get("add").unwrap()),
+                    Span::new(24, 27)
+                ),
+                (Token::ParenOpen, Span::new(27, 28)),
+                (Token::Int(4), Span::new(28, 29)),
+                (Token::Comma, Span::new(29, 30)),
+                (Token::Int(5), Span::new(31, 32)),
+                (Token::ParenClose, Span::new(32, 33)),
+                (Token::BraceClose, Span::new(34, 35)),
+            ]
+        );
+    }
+}
