@@ -1,11 +1,13 @@
 mod lex;
 mod parse;
 mod span;
+mod standard_library;
 
 use crate::{
     lex::{InternedString, Lexer},
     parse::{Ast, Expr, Function, Identifier, ParseError, ParseType, Parser},
     span::Span,
+    standard_library::Func,
 };
 use std::{borrow::Cow, collections::HashMap, fmt, sync::Arc};
 
@@ -51,30 +53,10 @@ impl Diagnostic for CompileError {
     }
 }
 
-/// Currently includes built in functions only
-#[derive(Clone, Copy)]
-enum Func {
-    Add,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FuncSignature {
     arg: Box<Ty>,
     return_type: Box<Ty>,
-}
-
-impl Func {
-    fn signature(&self) -> FuncSignature {
-        match self {
-            Func::Add => FuncSignature {
-                arg: Box::new(Ty::Int),
-                return_type: Box::new(Ty::Fn(FuncSignature {
-                    arg: Box::new(Ty::Int),
-                    return_type: Box::new(Ty::Int),
-                })),
-            },
-        }
-    }
 }
 
 /// Currently includes built in types only
@@ -313,16 +295,6 @@ fn type_check_function(
 }
 
 impl Scope {
-    pub fn new(interner: Arc<ThreadedRodeo>) -> Self {
-        Self {
-            functions: Arc::new(HashMap::from([(interner.get_or_intern("add"), Func::Add)])),
-            types: Arc::new(HashMap::from([(interner.get_or_intern("int"), Ty::Int)])),
-
-            visted_builtin_functions: Arc::new(ConcurrentVec::new()),
-            interner,
-        }
-    }
-
     fn get_func(&self, name: InternedString) -> Option<Func> {
         self.functions.get(&name).copied()
     }
@@ -431,7 +403,7 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
             })
             .collect::<Vec<_>>()
     })?;
-    let env = Scope::new(interner);
+    let env = Scope::standard_library(interner);
     ast.functions
         .iter()
         .try_for_each(|function| type_check_function(function, &env))
