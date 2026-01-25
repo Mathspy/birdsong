@@ -1,0 +1,478 @@
+use std::{borrow::Cow, fmt};
+
+use crate::{
+    lex::{InternedString, Token},
+    span::Span,
+};
+
+#[derive(Debug, PartialEq)]
+pub struct IntLitExpr {
+    pub value: i64,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct UnitLitExpr {
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Identifier {
+    pub value: InternedString,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct FunctionCallExpr {
+    pub callee: Expr,
+    pub args: Vec<Expr>,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Expr {
+    UnitLit(UnitLitExpr),
+    IntLit(IntLitExpr),
+    Identifier(Identifier),
+    FunctionCall(Box<FunctionCallExpr>),
+}
+
+impl Expr {
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
+            Expr::IntLit(int_lit_expr) => int_lit_expr.span,
+            Expr::Identifier(identifier) => identifier.span,
+            Expr::FunctionCall(function_call_expr) => function_call_expr.span,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Block {
+    pub last_expr: Expr,
+
+    pub span: Span,
+}
+
+// TODO: This is a TERRIBLE name lol. I can't think of anything better right now
+#[derive(Debug, PartialEq)]
+pub enum ParseType {
+    Unit(Span),
+    Ident(Identifier),
+}
+impl ParseType {
+    pub fn span(&self) -> Span {
+        *match self {
+            ParseType::Unit(span) => span,
+            ParseType::Ident(Identifier { span, .. }) => span,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Function {
+    pub name: Identifier,
+    pub return_type: ParseType,
+    pub has_default_return_type: bool,
+    pub body: Block,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Ast {
+    pub functions: Vec<Function>,
+
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AstType {
+    // Identifier,
+    Expression,
+    Type,
+}
+
+impl AstType {
+    fn str_repr(&self) -> &'static str {
+        match self {
+            // AstType::Identifier => "identifier",
+            AstType::Expression => "expression",
+            AstType::Type => "type",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ParseError {
+    UnexpectedToken {
+        found: Token,
+        span: Span,
+        expected_string: String,
+    },
+    ExpectedAstType {
+        found: Token,
+        span: Span,
+        expected_string: String,
+    },
+}
+
+impl ParseError {
+    pub fn unexpected_token<T: Into<Cow<'static, [Token]>>>(
+        (found, span): (Token, Span),
+        expected: T,
+    ) -> Self {
+        use fmt::Write;
+
+        let expected = expected.into();
+        let mut expected_string = String::new();
+
+        match expected.len() {
+            0 => unreachable!("there should never be no expected tokens in an expected error"),
+            1 => {
+                let _ = write!(expected_string, "expected {}", expected[0]);
+            }
+            len => {
+                let last = len - 1;
+                let _ = write!(expected_string, "expected one of",);
+                for (index, token) in expected.iter().enumerate() {
+                    let _ = write!(expected_string, " {token}");
+
+                    if index < last {
+                        let _ = write!(expected_string, ", ");
+
+                        if index == last - 1 {
+                            let _ = write!(expected_string, "or");
+                        }
+                    }
+                }
+            }
+        }
+
+        ParseError::UnexpectedToken {
+            found,
+            span,
+            expected_string,
+        }
+    }
+
+    pub fn expected_ast((found, span): (Token, Span), expected: AstType) -> Self {
+        ParseError::ExpectedAstType {
+            found,
+            span,
+            expected_string: format!("expected {}", expected.str_repr()),
+        }
+    }
+
+    pub fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+        match &self {
+            ParseError::UnexpectedToken {
+                span,
+                expected_string,
+                ..
+            } => Some(Box::new(std::iter::once(
+                miette::LabeledSpan::new_primary_with_span(Some(expected_string.clone()), *span),
+            ))),
+            ParseError::ExpectedAstType {
+                span,
+                expected_string,
+                ..
+            } => Some(Box::new(std::iter::once(
+                miette::LabeledSpan::new_primary_with_span(Some(expected_string.clone()), *span),
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ParseError::UnexpectedToken {
+                found,
+                expected_string,
+                ..
+            } => {
+                write!(f, "{expected_string} but found {found}")
+            }
+            ParseError::ExpectedAstType {
+                found,
+                expected_string,
+                ..
+            } => {
+                write!(f, "{expected_string} but found {found}")
+            }
+        }
+    }
+}
+
+struct EatError {
+    found: Token,
+    span: Span,
+    expected: Token,
+}
+
+impl From<EatError> for ParseError {
+    fn from(value: EatError) -> Self {
+        ParseError::unexpected_token((value.found, value.span), vec![value.expected])
+    }
+}
+
+type EatResult<T> = Result<T, EatError>;
+
+pub struct Parser {
+    tokens: Box<[(Token, Span)]>,
+    position: usize,
+}
+
+impl Parser {
+    pub fn new(tokens: &[(Token, Span)]) -> Self {
+        Self {
+            tokens: Box::from(tokens),
+            position: 0,
+        }
+    }
+
+    #[must_use = "use .skip if the tokens aren't needed"]
+    fn next(&mut self) -> (Token, Span) {
+        match self.peek() {
+            (token @ Token::Eof, span) => (token, span),
+            (token, span) => {
+                self.position += 1;
+                (token, span)
+            }
+        }
+    }
+
+    fn skip(&mut self, count: usize) {
+        self.position += count;
+    }
+
+    #[must_use = "use .skip if the tokens aren't needed"]
+    fn peek(&self) -> (Token, Span) {
+        self.peek_n::<1>()[0]
+    }
+
+    #[must_use = "use .skip if the tokens aren't needed"]
+    fn peek_n<const N: usize>(&self) -> [(Token, Span); N] {
+        let mut count = 0;
+        [(); N].map(|_| {
+            let peeked = self
+                .tokens
+                .get(self.position + count)
+                .map(|(token, span)| (*token, *span))
+                .unwrap_or((Token::Eof, Span::out_of_bound()));
+
+            count += 1;
+
+            peeked
+        })
+    }
+
+    fn end_of_output(&self) -> bool {
+        self.position == (self.tokens.len() - 1)
+    }
+
+    fn eat_token_match_type(&mut self, token_type: Token) -> EatResult<(Token, Span)> {
+        match self.next() {
+            (token, span)
+                if std::mem::discriminant(&token) == std::mem::discriminant(&token_type) =>
+            {
+                Ok((token, span))
+            }
+            (token, span) => Err(EatError {
+                found: token,
+                span,
+                expected: token_type,
+            }),
+        }
+    }
+
+    fn eat_identifier(&mut self) -> EatResult<(InternedString, Span)> {
+        match self.next() {
+            (Token::Ident(ident), span) => Ok((ident, span)),
+            (token, span) => Err(EatError {
+                found: token,
+                span,
+                expected: Token::Ident(InternedString::default()),
+            }),
+        }
+    }
+
+    fn resume_from_error(&mut self) -> Result<(), ParseError> {
+        loop {
+            match self.peek() {
+                (Token::BraceOpen, _) => {
+                    self.parse_block()?;
+                    return Ok(());
+                }
+                (Token::Eof, _) => {
+                    return Ok(());
+                }
+                _ => {
+                    self.skip(1);
+                    continue;
+                }
+            }
+        }
+    }
+
+    fn parse_expr(&mut self) -> Result<Expr, ParseError> {
+        match self.next() {
+            (Token::Int(int), span) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
+            (Token::ParenOpen, span @ Span { start, .. }) => match self.next() {
+                (Token::ParenClose, Span { end, .. }) => Ok(Expr::UnitLit(UnitLitExpr {
+                    span: Span::new(start, end),
+                })),
+                (other, _) => Err(ParseError::expected_ast((other, span), AstType::Expression)),
+            },
+            (Token::Ident(ident), ident_span @ Span { start, .. }) => {
+                let mut expr = Expr::Identifier(Identifier {
+                    value: ident,
+                    span: ident_span,
+                });
+
+                loop {
+                    // If the first token isn't `(` then the expression is done and we can return
+                    //
+                    // In the case that there was no `(` then the "callee" is just an identifier expression
+                    if self.eat_token_match_type(Token::ParenOpen).is_err() {
+                        return Ok(expr);
+                    }
+
+                    let mut args = Vec::new();
+
+                    let end = loop {
+                        if let (Token::ParenClose, Span { end, .. }) = self.peek() {
+                            self.skip(1);
+
+                            break end;
+                        }
+
+                        let arg = self.parse_expr()?;
+                        args.push(arg);
+
+                        match self.next() {
+                            (Token::Comma, _) => {
+                                continue;
+                            }
+                            (Token::ParenClose, Span { end, .. }) => {
+                                break end;
+                            }
+                            (other, span) => {
+                                return Err(ParseError::unexpected_token(
+                                    (other, span),
+                                    &[Token::Comma, Token::ParenClose],
+                                ));
+                            }
+                        }
+                    };
+
+                    expr = Expr::FunctionCall(Box::new(FunctionCallExpr {
+                        callee: expr,
+                        args,
+                        span: Span::new(start, end),
+                    }));
+
+                    match self.peek() {
+                        (Token::BraceClose, _) => break,
+                        (Token::ParenOpen, _) => continue,
+                        _ => todo!("i don't know lol"),
+                    }
+                }
+
+                Ok(expr)
+            }
+            (other, span) => Err(ParseError::expected_ast((other, span), AstType::Expression)),
+        }
+    }
+
+    fn parse_block(&mut self) -> Result<Block, ParseError> {
+        let (_, Span { start, .. }) = self.eat_token_match_type(Token::BraceOpen)?;
+        let last_expr = self.parse_expr()?;
+        let (_, Span { end, .. }) = self.eat_token_match_type(Token::BraceClose)?;
+
+        Ok(Block {
+            last_expr,
+            span: Span::new(start, end),
+        })
+    }
+
+    fn parse_function(&mut self) -> Result<Function, ParseError> {
+        let (_, Span { start, .. }) = self.eat_token_match_type(Token::Fn)?;
+        let (name, name_span) = self.eat_identifier()?;
+        let _ = self.eat_token_match_type(Token::ParenOpen)?;
+        let (_, paren_close_span) = self.eat_token_match_type(Token::ParenClose)?;
+
+        let (return_type, has_default_return_type) = match self.peek() {
+            (Token::Arrow, _) => {
+                let _ = self.eat_token_match_type(Token::Arrow)?;
+
+                match self.peek_n::<2>() {
+                    [(Token::Ident(_), _), _] => {
+                        self.eat_identifier().map(|(value, span)| {
+                            (ParseType::Ident(Identifier { value, span }), false)
+                        })
+                    }?,
+                    [
+                        (Token::ParenOpen, Span { start, .. }),
+                        (Token::ParenClose, Span { end, .. }),
+                    ] => {
+                        self.skip(2);
+
+                        (ParseType::Unit(Span::new(start, end)), false)
+                    }
+                    [(token, span), _] => {
+                        return Err(ParseError::expected_ast((token, span), AstType::Type));
+                    }
+                }
+            }
+            (Token::BraceOpen, _) => (ParseType::Unit(paren_close_span + 1), true),
+            (token, span) => {
+                return Err(ParseError::unexpected_token(
+                    (token, span),
+                    &[Token::Arrow, Token::BraceOpen],
+                ));
+            }
+        };
+
+        let body = self.parse_block()?;
+
+        Ok(Function {
+            name: Identifier {
+                value: name,
+                span: name_span,
+            },
+            return_type,
+            has_default_return_type,
+            span: Span::new(start, body.span.end),
+            body,
+        })
+    }
+
+    pub fn parse_program(mut self) -> Result<Ast, Vec<ParseError>> {
+        let function = match self.parse_function() {
+            Ok(function) => function,
+            Err(first_error) => {
+                let mut errors = vec![first_error];
+                while !self.end_of_output() {
+                    let Err(error) = self.resume_from_error() else {
+                        break;
+                    };
+
+                    errors.push(error);
+                }
+
+                return Err(errors);
+            }
+        };
+
+        Ok(Ast {
+            span: function.span,
+            functions: vec![function],
+        })
+    }
+}
