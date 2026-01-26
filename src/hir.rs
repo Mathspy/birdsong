@@ -139,7 +139,11 @@ impl HirBlock {
 
 #[derive(Debug, PartialEq)]
 pub struct HirType {
-    pub definition: Arc<HirTypeDefinition>,
+    /// This represents an error, but we delay resolving it to type checking phase to be resolved
+    /// with the rest of the type checking errors
+    ///
+    /// A type without a definition means we couldn't locate the type an identifier was referring to
+    pub definition: Option<Arc<HirTypeDefinition>>,
 
     /// The span of the literal or identifier or expression with that particular type
     pub span: Span,
@@ -159,15 +163,15 @@ impl HirType {
     fn from_ast(ast: parse::Type, scope: &ScopeStack) -> Self {
         match ast {
             parse::Type::Unit(span) => HirType {
-                definition: Arc::new(HirTypeDefinition {
+                definition: Some(Arc::new(HirTypeDefinition {
                     value: Ty::Unit,
                     span: None,
-                }),
+                })),
                 span,
                 identifier_name: None,
             },
             parse::Type::Ident(parse::Identifier { value, span }) => {
-                let definition = scope.get_type(value).expect("TODO");
+                let definition = scope.get_type(value);
 
                 HirType {
                     definition,
@@ -196,10 +200,10 @@ impl HirFunction {
             Some(ty) => (HirType::from_ast(ty, scope), false),
             None => (
                 HirType {
-                    definition: Arc::new(HirTypeDefinition {
+                    definition: Some(Arc::new(HirTypeDefinition {
                         value: Ty::Unit,
                         span: None,
-                    }),
+                    })),
                     span: Span::new(ast.args.end, ast.args.end + 1),
                     identifier_name: None,
                 },

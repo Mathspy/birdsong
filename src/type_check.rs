@@ -204,7 +204,14 @@ pub fn type_check_function(
 
     let ty = type_check_expr(&function.body.last_expr, env, &errors);
 
-    let return_type = &function.return_type.definition.value;
+    let Some(return_type) = function
+        .return_type
+        .definition
+        .as_ref()
+        .map(|def| &def.value)
+    else {
+        todo!();
+    };
 
     let Some(ty) = ty else {
         return Err(errors);
