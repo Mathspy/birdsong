@@ -47,9 +47,8 @@ pub struct Block {
     pub span: Span,
 }
 
-// TODO: This is a TERRIBLE name lol. I can't think of anything better right now
 #[derive(Debug, PartialEq)]
-pub enum ParseType {
+pub enum Type {
     Unit(Span),
     Ident(Identifier),
 }
@@ -57,8 +56,9 @@ pub enum ParseType {
 #[derive(Debug, PartialEq)]
 pub struct Function {
     pub name: Identifier,
-    pub return_type: ParseType,
-    pub has_default_return_type: bool,
+    // TODO: This will need to be replaced later with something real
+    pub args: Span,
+    pub return_type: Option<Type>,
     pub body: Block,
 
     pub span: Span,
@@ -72,18 +72,18 @@ pub struct Ast {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum AstType {
+pub enum AstNode {
     // Identifier,
     Expression,
     Type,
 }
 
-impl AstType {
+impl AstNode {
     fn str_repr(&self) -> &'static str {
         match self {
             // AstType::Identifier => "identifier",
-            AstType::Expression => "expression",
-            AstType::Type => "type",
+            AstNode::Expression => "expression",
+            AstNode::Type => "type",
         }
     }
 }
@@ -141,7 +141,7 @@ impl ParseError {
         }
     }
 
-    pub fn expected_ast((found, span): (Token, Span), expected: AstType) -> Self {
+    pub fn expected_ast((found, span): (Token, Span), expected: AstNode) -> Self {
         ParseError::ExpectedAstType {
             found,
             span,
@@ -308,7 +308,7 @@ impl Parser {
                 (Token::ParenClose, Span { end, .. }) => Ok(Expr::UnitLit(UnitLitExpr {
                     span: Span::new(start, end),
                 })),
-                (other, _) => Err(ParseError::expected_ast((other, span), AstType::Expression)),
+                (other, _) => Err(ParseError::expected_ast((other, span), AstNode::Expression)),
             },
             (Token::Ident(ident), ident_span @ Span { start, .. }) => {
                 let mut expr = Expr::Identifier(Identifier {
@@ -367,7 +367,7 @@ impl Parser {
 
                 Ok(expr)
             }
-            (other, span) => Err(ParseError::expected_ast((other, span), AstType::Expression)),
+            (other, span) => Err(ParseError::expected_ast((other, span), AstNode::Expression)),
         }
     }
 
@@ -385,18 +385,22 @@ impl Parser {
     fn parse_function(&mut self) -> Result<Function, ParseError> {
         let (_, Span { start, .. }) = self.eat_token_match_type(Token::Fn)?;
         let (name, name_span) = self.eat_identifier()?;
-        let _ = self.eat_token_match_type(Token::ParenOpen)?;
-        let (_, paren_close_span) = self.eat_token_match_type(Token::ParenClose)?;
+        let (
+            _,
+            Span {
+                start: args_start, ..
+            },
+        ) = self.eat_token_match_type(Token::ParenOpen)?;
+        let (_, Span { end: args_end, .. }) = self.eat_token_match_type(Token::ParenClose)?;
 
-        let (return_type, has_default_return_type) = match self.peek() {
+        let return_type = match self.peek() {
             (Token::Arrow, _) => {
                 let _ = self.eat_token_match_type(Token::Arrow)?;
 
                 match self.peek_n::<2>() {
                     [(Token::Ident(_), _), _] => {
-                        self.eat_identifier().map(|(value, span)| {
-                            (ParseType::Ident(Identifier { value, span }), false)
-                        })
+                        self.eat_identifier()
+                            .map(|(value, span)| Some(Type::Ident(Identifier { value, span })))
                     }?,
                     [
                         (Token::ParenOpen, Span { start, .. }),
@@ -404,14 +408,14 @@ impl Parser {
                     ] => {
                         self.skip(2);
 
-                        (ParseType::Unit(Span::new(start, end)), false)
+                        Some(Type::Unit(Span::new(start, end)))
                     }
                     [(token, span), _] => {
-                        return Err(ParseError::expected_ast((token, span), AstType::Type));
+                        return Err(ParseError::expected_ast((token, span), AstNode::Type));
                     }
                 }
             }
-            (Token::BraceOpen, _) => (ParseType::Unit(paren_close_span + 1), true),
+            (Token::BraceOpen, _) => None,
             (token, span) => {
                 return Err(ParseError::unexpected_token(
                     (token, span),
@@ -427,8 +431,8 @@ impl Parser {
                 value: name,
                 span: name_span,
             },
+            args: Span::new(args_start, args_end),
             return_type,
-            has_default_return_type,
             span: Span::new(start, body.span.end),
             body,
         })
@@ -467,7 +471,7 @@ mod tests {
     use crate::{
         lex::Token,
         parse::{
-            Ast, Block, Expr, Function, FunctionCallExpr, Identifier, IntLitExpr, ParseType, Parser,
+            Ast, Block, Expr, Function, FunctionCallExpr, Identifier, IntLitExpr, Parser, Type,
         },
         span::Span,
     };
@@ -512,11 +516,11 @@ mod tests {
                         value: interner.get("test").unwrap(),
                         span: Span::new(3, 7),
                     },
-                    return_type: ParseType::Ident(Identifier {
+                    args: Span::new(7, 9),
+                    return_type: Some(Type::Ident(Identifier {
                         value: interner.get("int").unwrap(),
                         span: Span::new(13, 16)
-                    }),
-                    has_default_return_type: false,
+                    })),
                     body: Block {
                         last_expr: Expr::FunctionCall(Box::new(FunctionCallExpr {
                             callee: Expr::Identifier(Identifier {

@@ -130,10 +130,10 @@ impl HirParseType {
         }
     }
 
-    fn from_ast(ast: parse::ParseType) -> HirParseType {
+    fn from_ast(ast: parse::Type) -> HirParseType {
         match ast {
-            parse::ParseType::Unit(span) => HirParseType::Unit(span),
-            parse::ParseType::Ident(identifier) => {
+            parse::Type::Unit(span) => HirParseType::Unit(span),
+            parse::Type::Ident(identifier) => {
                 HirParseType::Ident(HirIdentifier::from_ast(identifier))
             }
         }
@@ -144,18 +144,27 @@ impl HirParseType {
 pub struct HirFunction {
     pub name: HirIdentifier,
     pub return_type: HirParseType,
-    pub has_default_return_type: bool,
     pub body: HirBlock,
 
     pub span: Span,
+    /// Only used for error reporting, not required for HIR processing
+    pub has_default_return_type: bool,
 }
 
 impl HirFunction {
     fn from_ast(ast: parse::Function) -> Self {
+        let (return_type, has_default_return_type) = match ast.return_type {
+            Some(ty) => (HirParseType::from_ast(ty), false),
+            None => (
+                HirParseType::Unit(Span::new(ast.args.end, ast.args.end + 1)),
+                true,
+            ),
+        };
+
         Self {
             name: HirIdentifier::from_ast(ast.name),
-            return_type: HirParseType::from_ast(ast.return_type),
-            has_default_return_type: ast.has_default_return_type,
+            return_type,
+            has_default_return_type,
             body: HirBlock::from_ast(ast.body),
             span: ast.span,
         }
