@@ -12,10 +12,9 @@ use crate::{
     hir::Hir,
     lex::{InternedString, Lexer},
     parse::{ParseError, Parser},
-    standard_library::Func,
     type_check::{TypeError, type_check_function},
 };
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{fmt, sync::Arc};
 
 use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
@@ -30,13 +29,16 @@ enum CompileErrorKind {
 #[derive(Debug)]
 pub struct CompileError {
     source: String,
+    interner: Arc<ThreadedRodeo>,
     kind: CompileErrorKind,
 }
 impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
             CompileErrorKind::Parse(parse_error_kind) => parse_error_kind.fmt(f),
-            CompileErrorKind::Type(type_error) => type_error.fmt(f),
+            CompileErrorKind::Type(type_error) => {
+                type_error.display(Arc::clone(&self.interner)).fmt(f)
+            }
         }
     }
 }
@@ -56,19 +58,14 @@ impl Diagnostic for CompileError {
 
 #[derive(Clone)]
 pub struct Scope {
-    functions: Arc<HashMap<InternedString, Func>>,
-
-    visted_builtin_functions: Arc<ConcurrentVec<Func>>,
+    visted_builtin_functions: Arc<ConcurrentVec<String>>,
     interner: Arc<ThreadedRodeo>,
 }
 
 impl Scope {
-    fn get_func(&self, name: InternedString) -> Option<Func> {
-        self.functions.get(&name).copied()
-    }
-
-    fn mark_visited_function(&self, func: &Func) {
-        self.visted_builtin_functions.push(*func);
+    fn mark_visited_function(&self, func: InternedString) {
+        self.visted_builtin_functions
+            .push(self.interner.resolve(&func).to_owned());
     }
 }
 
@@ -80,21 +77,23 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
         kind.into_iter()
             .map(|kind| CompileError {
                 source: source.to_owned(),
+                interner: Arc::clone(&interner),
                 kind: CompileErrorKind::Parse(kind),
             })
             .collect::<Vec<_>>()
     })?;
     let scopes = hir::ScopeStack::standard_library(Arc::clone(&interner));
     let hir = Hir::from_ast(ast, &scopes);
-    let env = Scope::standard_library(interner);
+    let env = Scope::standard_library(Arc::clone(&interner));
     hir.functions
         .iter()
-        .try_for_each(|function| type_check_function(function, &env))
+        .try_for_each(type_check_function)
         .map_err(|errors| {
             errors
                 .into_iter()
                 .map(|error| CompileError {
                     source: source.to_owned(),
+                    interner: Arc::clone(&interner),
                     kind: CompileErrorKind::Type(error),
                 })
                 .collect::<Vec<_>>()

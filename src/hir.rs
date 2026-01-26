@@ -25,7 +25,7 @@ impl ScopeStack {
             .map(Arc::clone)
     }
 
-    fn get_reference(&self, identifier: InternedString) -> Option<Arc<HirReferenceDefinition>> {
+    pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<HirReferenceDefinition>> {
         self.stack
             .iter()
             .rev()
@@ -62,10 +62,10 @@ impl HirUnitLitExpr {
 #[derive(Debug, PartialEq)]
 pub enum HirReferenceDefinition {
     // This needs to have the arguments as well it should have the entire function signature
-    FunctionDefinition(HirType),
+    FunctionDefinition(Arc<HirTypeDefinition>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct HirReference {
     // TODO: Fix this and the other comment that's like it to explain "what represents an error"
     // properly

@@ -17,7 +17,7 @@ pub struct UnitLitExpr {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub struct Identifier {
     pub value: InternedString,
 

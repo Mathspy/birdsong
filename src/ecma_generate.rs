@@ -3,7 +3,6 @@ use std::borrow::Cow;
 use crate::{
     Scope,
     hir::{Hir, HirExpr, HirFunction},
-    standard_library::Func,
 };
 
 use birdsong_ecma::{
@@ -48,11 +47,7 @@ pub fn generate_ecma(ast: Hir, env: Scope) -> String {
             }
             HirExpr::FunctionCall(function_call_expr) => {
                 if let HirExpr::Reference(reference) = &function_call_expr.callee {
-                    let Some(function_to_call) = scope.get_func(reference.identifier.value) else {
-                        unreachable!("TODO why it's unreachable");
-                    };
-
-                    scope.mark_visited_function(&function_to_call);
+                    scope.mark_visited_function(reference.identifier.value);
                 }
 
                 let expression = generate_ecma_from_expr(&function_call_expr.callee, scope);
@@ -71,9 +66,10 @@ pub fn generate_ecma(ast: Hir, env: Scope) -> String {
         }
     }
 
-    fn generate_ecma_builtin_function(func: &Func) -> EcmaStatement {
+    fn generate_ecma_builtin_function(func: &str) -> EcmaStatement {
         match func {
-            Func::Add => EcmaStatement::RawStatement("const add=(a)=>(b)=>a+b;"),
+            "add" => EcmaStatement::RawStatement("const add=(a)=>(b)=>a+b;"),
+            _ => todo!(),
         }
     }
 

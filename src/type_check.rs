@@ -1,10 +1,10 @@
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use boxcar::Vec as ConcurrentVec;
+use lasso::ThreadedRodeo;
 
 use crate::{
-    Scope,
-    hir::{HirExpr, HirFunction, HirReference},
+    hir::{HirExpr, HirFunction, HirReference, HirReferenceDefinition},
     span::Span,
     ty::{FuncSignature, Ty},
 };
@@ -46,7 +46,7 @@ pub enum TypeError {
         found: (Ty, Span),
     },
     UnknownFunction {
-        unknown: String,
+        unknown: HirReference,
         span: Span,
     },
     ArgumentTypeMismatch {
@@ -59,6 +59,13 @@ pub enum TypeError {
 }
 
 impl TypeError {
+    pub fn display(&self, interner: Arc<ThreadedRodeo>) -> TypeErrorDisplay<'_> {
+        TypeErrorDisplay {
+            error: self,
+            interner,
+        }
+    }
+
     pub fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
         match &self {
             TypeError::FunctionReturnTypeMismatch {
@@ -112,13 +119,22 @@ impl TypeError {
     }
 }
 
-impl fmt::Display for TypeError {
+pub struct TypeErrorDisplay<'a> {
+    error: &'a TypeError,
+    interner: Arc<ThreadedRodeo>,
+}
+
+impl<'a> fmt::Display for TypeErrorDisplay<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
+        match self.error {
             TypeError::FunctionReturnTypeMismatch { .. }
             | TypeError::ArgumentTypeMismatch { .. } => f.write_str("mismatched types"),
             TypeError::UnknownFunction { unknown, .. } => {
-                write!(f, "cannot find function `{unknown}` in this scope")
+                write!(
+                    f,
+                    "cannot find function `{unknown}` in this scope",
+                    unknown = self.interner.resolve(&unknown.identifier.value)
+                )
             }
         }
     }
@@ -128,7 +144,7 @@ impl fmt::Display for TypeError {
 /// 1. Typecheck all its subexpression
 /// 2. Typecheck it itself
 /// 3. Return the final type that we inferred it to be
-fn type_check_expr(expr: &HirExpr, env: &Scope, errors: &ConcurrentVec<TypeError>) -> Option<Ty> {
+fn type_check_expr(expr: &HirExpr, errors: &ConcurrentVec<TypeError>) -> Option<Ty> {
     match expr {
         HirExpr::UnitLit(_) => Some(Ty::Unit),
         HirExpr::IntLit(_) => Some(Ty::Int),
@@ -136,20 +152,28 @@ fn type_check_expr(expr: &HirExpr, env: &Scope, errors: &ConcurrentVec<TypeError
         HirExpr::FunctionCall(function_call_expr) => {
             let function_type = match &function_call_expr.callee {
                 HirExpr::UnitLit(_) | HirExpr::IntLit(_) => todo!(),
-                HirExpr::Reference(HirReference { identifier, .. }) => {
-                    let function_type = env.get_func(identifier.value);
+                HirExpr::Reference(reference) => {
+                    let function_type =
+                        reference
+                            .definition
+                            .as_deref()
+                            .map(|definition| match definition {
+                                HirReferenceDefinition::FunctionDefinition(hir_type_definition) => {
+                                    hir_type_definition.value.clone()
+                                }
+                            });
 
                     let Some(function_type) = function_type else {
                         errors.push(TypeError::UnknownFunction {
-                            unknown: env.interner.resolve(&identifier.value).to_owned(),
+                            unknown: reference.clone(),
                             span: function_call_expr.callee.span(),
                         });
                         return None;
                     };
 
-                    Ty::Fn(function_type.signature())
+                    function_type
                 }
-                expr @ HirExpr::FunctionCall(_) => match type_check_expr(expr, env, errors)? {
+                expr @ HirExpr::FunctionCall(_) => match type_check_expr(expr, errors)? {
                     Ty::Unit => todo!(),
                     Ty::Int => todo!(),
                     ty @ Ty::Fn(_) => ty,
@@ -159,7 +183,7 @@ fn type_check_expr(expr: &HirExpr, env: &Scope, errors: &ConcurrentVec<TypeError
             let mut args_types = function_call_expr
                 .args
                 .iter()
-                .map(|expr| Some((type_check_expr(expr, env, errors)?, expr.span())));
+                .map(|expr| Some((type_check_expr(expr, errors)?, expr.span())));
 
             let mut function_type = function_type;
             let remainder = loop {
@@ -196,13 +220,10 @@ fn type_check_expr(expr: &HirExpr, env: &Scope, errors: &ConcurrentVec<TypeError
 /// To type check a function we:
 /// 1. Make sure the type returned from last expression matches the return type in signature
 /// 2. Type check all subexpressions inside the function
-pub fn type_check_function(
-    function: &HirFunction,
-    env: &Scope,
-) -> Result<(), Box<ConcurrentVec<TypeError>>> {
+pub fn type_check_function(function: &HirFunction) -> Result<(), Box<ConcurrentVec<TypeError>>> {
     let errors = Box::new(ConcurrentVec::new());
 
-    let ty = type_check_expr(&function.body.last_expr, env, &errors);
+    let ty = type_check_expr(&function.body.last_expr, &errors);
 
     let Some(return_type) = function
         .return_type
