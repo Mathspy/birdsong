@@ -12,6 +12,11 @@ impl Span {
     pub fn out_of_bound() -> Self {
         Span::new(0, 0)
     }
+
+    /// Equivelent to [`out_of_bound`](Self::out_of_bound) used to indicate the intent in the code
+    pub fn builtin() -> Self {
+        Span::new(0, 0)
+    }
 }
 
 impl std::ops::Add<usize> for Span {

@@ -37,14 +37,18 @@ pub fn generate_ecma(ast: Hir, env: Scope) -> String {
             HirExpr::IntLit(int) => {
                 EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral::Int(int.value)))
             }
-            HirExpr::Identifier(identifier) => {
+            HirExpr::Reference(reference) => {
                 EcmaExpression::IdentifierExpression(Box::new(EcmaIdentifierExpression {
-                    id: scope.interner.resolve(&identifier.value).to_owned().into(),
+                    id: scope
+                        .interner
+                        .resolve(&reference.identifier.value)
+                        .to_owned()
+                        .into(),
                 }))
             }
             HirExpr::FunctionCall(function_call_expr) => {
-                if let HirExpr::Identifier(identifier) = &function_call_expr.callee {
-                    let Some(function_to_call) = scope.get_func(identifier.value) else {
+                if let HirExpr::Reference(reference) = &function_call_expr.callee {
+                    let Some(function_to_call) = scope.get_func(reference.identifier.value) else {
                         unreachable!("TODO why it's unreachable");
                     };
 

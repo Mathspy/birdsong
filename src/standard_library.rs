@@ -4,7 +4,9 @@ use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
 
 use crate::{
-    Scope, hir,
+    Scope,
+    hir::{self, HirType, HirTypeDefinition},
+    span::Span,
     ty::{FuncSignature, Ty},
 };
 
@@ -50,6 +52,23 @@ impl hir::ScopeStack {
                         value: Ty::Int,
                         span: None,
                     }),
+                )]),
+                references: HashMap::from([(
+                    interner.get_or_intern("add"),
+                    Arc::new(hir::HirReferenceDefinition::FunctionDefinition(HirType {
+                        definition: Some(Arc::new(HirTypeDefinition {
+                            value: Ty::Fn(FuncSignature {
+                                arg: Box::new(Ty::Int),
+                                return_type: Box::new(Ty::Fn(FuncSignature {
+                                    arg: Box::new(Ty::Int),
+                                    return_type: Box::new(Ty::Int),
+                                })),
+                            }),
+                            span: None,
+                        })),
+                        span: Span::builtin(),
+                        identifier_name: None,
+                    })),
                 )]),
             }],
         }

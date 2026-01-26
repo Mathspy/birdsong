@@ -4,7 +4,7 @@ use boxcar::Vec as ConcurrentVec;
 
 use crate::{
     Scope,
-    hir::{HirExpr, HirFunction},
+    hir::{HirExpr, HirFunction, HirReference},
     span::Span,
     ty::{FuncSignature, Ty},
 };
@@ -132,11 +132,11 @@ fn type_check_expr(expr: &HirExpr, env: &Scope, errors: &ConcurrentVec<TypeError
     match expr {
         HirExpr::UnitLit(_) => Some(Ty::Unit),
         HirExpr::IntLit(_) => Some(Ty::Int),
-        HirExpr::Identifier(_) => todo!(),
+        HirExpr::Reference(_) => todo!(),
         HirExpr::FunctionCall(function_call_expr) => {
             let function_type = match &function_call_expr.callee {
                 HirExpr::UnitLit(_) | HirExpr::IntLit(_) => todo!(),
-                HirExpr::Identifier(identifier) => {
+                HirExpr::Reference(HirReference { identifier, .. }) => {
                     let function_type = env.get_func(identifier.value);
 
                     let Some(function_type) = function_type else {

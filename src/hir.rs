@@ -2,13 +2,14 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     lex::InternedString,
-    parse::{self, Ast},
+    parse::{self, Ast, Identifier},
     span::Span,
     ty::Ty,
 };
 
 pub struct Scope {
     pub types: HashMap<InternedString, Arc<HirTypeDefinition>>,
+    pub references: HashMap<InternedString, Arc<HirReferenceDefinition>>,
 }
 
 pub struct ScopeStack {
@@ -21,6 +22,14 @@ impl ScopeStack {
             .iter()
             .rev()
             .find_map(|scope| scope.types.get(&identifier))
+            .map(Arc::clone)
+    }
+
+    fn get_reference(&self, identifier: InternedString) -> Option<Arc<HirReferenceDefinition>> {
+        self.stack
+            .iter()
+            .rev()
+            .find_map(|scope| scope.references.get(&identifier))
             .map(Arc::clone)
     }
 }
@@ -51,16 +60,29 @@ impl HirUnitLitExpr {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirIdentifier {
-    pub value: InternedString,
-
-    pub span: Span,
+pub enum HirReferenceDefinition {
+    // This needs to have the arguments as well it should have the entire function signature
+    FunctionDefinition(HirType),
 }
-impl HirIdentifier {
-    fn from_ast(ast: parse::Identifier, _scope: &ScopeStack) -> HirIdentifier {
-        HirIdentifier {
-            value: ast.value,
-            span: ast.span,
+
+#[derive(Debug, PartialEq)]
+pub struct HirReference {
+    // TODO: Fix this and the other comment that's like it to explain "what represents an error"
+    // properly
+    /// This represents an error, but we delay resolving it to type checking phase to be resolved
+    /// with the rest of the type checking errors
+    ///
+    /// A type without a definition means we couldn't locate the type an identifier was referring to
+    pub definition: Option<Arc<HirReferenceDefinition>>,
+
+    pub identifier: Identifier,
+}
+
+impl HirReference {
+    fn from_ast(ast: Identifier, scope: &ScopeStack) -> HirReference {
+        HirReference {
+            definition: scope.get_reference(ast.value),
+            identifier: ast,
         }
     }
 }
@@ -90,7 +112,7 @@ impl HirFunctionCallExpr {
 pub enum HirExpr {
     UnitLit(HirUnitLitExpr),
     IntLit(HirIntLitExpr),
-    Identifier(HirIdentifier),
+    Reference(HirReference),
     FunctionCall(Box<HirFunctionCallExpr>),
 }
 
@@ -99,7 +121,7 @@ impl HirExpr {
         match self {
             HirExpr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
             HirExpr::IntLit(int_lit_expr) => int_lit_expr.span,
-            HirExpr::Identifier(identifier) => identifier.span,
+            HirExpr::Reference(reference) => reference.identifier.span,
             HirExpr::FunctionCall(function_call_expr) => function_call_expr.span,
         }
     }
@@ -113,7 +135,7 @@ impl HirExpr {
                 HirExpr::IntLit(HirIntLitExpr::from_ast(int_lit_expr, scope))
             }
             parse::Expr::Identifier(identifier) => {
-                HirExpr::Identifier(HirIdentifier::from_ast(identifier, scope))
+                HirExpr::Reference(HirReference::from_ast(identifier, scope))
             }
             parse::Expr::FunctionCall(function_call_expr) => HirExpr::FunctionCall(Box::new(
                 HirFunctionCallExpr::from_ast(*function_call_expr, scope),
@@ -170,7 +192,7 @@ impl HirType {
                 span,
                 identifier_name: None,
             },
-            parse::Type::Ident(parse::Identifier { value, span }) => {
+            parse::Type::Ident(Identifier { value, span }) => {
                 let definition = scope.get_type(value);
 
                 HirType {
@@ -185,7 +207,7 @@ impl HirType {
 
 #[derive(Debug, PartialEq)]
 pub struct HirFunction {
-    pub name: HirIdentifier,
+    pub name: Identifier,
     pub return_type: HirType,
     pub body: HirBlock,
 
@@ -212,7 +234,7 @@ impl HirFunction {
         };
 
         Self {
-            name: HirIdentifier::from_ast(ast.name, scope),
+            name: ast.name,
             return_type,
             has_default_return_type,
             body: HirBlock::from_ast(ast.body, scope),
