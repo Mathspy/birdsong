@@ -1,4 +1,5 @@
 mod ecma_generate;
+mod hir;
 mod lex;
 mod parse;
 mod span;
