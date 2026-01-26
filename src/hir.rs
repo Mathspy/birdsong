@@ -67,6 +67,7 @@ pub enum HirReferenceDefinition {
 
 pub trait HirStage {
     type ReferenceDefinition: std::fmt::Debug + PartialEq + Clone;
+    type Type: std::fmt::Debug + PartialEq + Clone;
 }
 
 #[derive(Debug, Clone)]
@@ -77,11 +78,21 @@ impl HirStage for Lowered {
     /// which is an error. However, we delay resolving it to type checking phase to be resolved with
     /// the rest of the type checking errors this leaves lowering to be an errorless stage
     type ReferenceDefinition = Option<Arc<HirReferenceDefinition>>;
+    type Type = ();
+}
+
+#[derive(Debug, Clone)]
+pub struct Typed;
+
+impl HirStage for Typed {
+    type ReferenceDefinition = Arc<HirReferenceDefinition>;
+    type Type = Ty;
 }
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct HirReference<P: HirStage> {
     pub definition: P::ReferenceDefinition,
+    pub ty: P::Type,
 
     pub identifier: Identifier,
 }
@@ -90,6 +101,7 @@ impl HirReference<Lowered> {
     fn from_ast(ast: Identifier, scope: &ScopeStack) -> HirReference<Lowered> {
         HirReference {
             definition: scope.get_reference(ast.value),
+            ty: (),
             identifier: ast,
         }
     }
@@ -99,6 +111,7 @@ impl HirReference<Lowered> {
 pub struct HirFunctionCallExpr<P: HirStage> {
     pub callee: HirExpr<P>,
     pub args: Vec<HirExpr<P>>,
+    pub ty: P::Type,
 
     pub span: Span,
 }
@@ -111,6 +124,7 @@ impl HirFunctionCallExpr<Lowered> {
                 .into_iter()
                 .map(|arg| HirExpr::from_ast(arg, scope))
                 .collect(),
+            ty: (),
             span: ast.span,
         }
     }
@@ -134,6 +148,17 @@ where
             HirExpr::IntLit(int_lit_expr) => int_lit_expr.span,
             HirExpr::Reference(reference) => reference.identifier.span,
             HirExpr::FunctionCall(function_call_expr) => function_call_expr.span,
+        }
+    }
+}
+
+impl HirExpr<Typed> {
+    pub fn ty(&self) -> Ty {
+        match self {
+            HirExpr::UnitLit(_) => Ty::Unit,
+            HirExpr::IntLit(_) => Ty::Int,
+            HirExpr::Reference(hir_reference) => hir_reference.ty.clone(),
+            HirExpr::FunctionCall(hir_function_call_expr) => hir_function_call_expr.ty.clone(),
         }
     }
 }

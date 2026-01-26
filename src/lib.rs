@@ -85,9 +85,11 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
     let scopes = hir::ScopeStack::standard_library(Arc::clone(&interner));
     let hir = Hir::from_ast(ast, &scopes);
     let env = Scope::standard_library(Arc::clone(&interner));
-    hir.functions
-        .iter()
-        .try_for_each(type_check_function)
+    let functions = hir
+        .functions
+        .into_iter()
+        .map(type_check_function)
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|errors| {
             errors
                 .into_iter()
@@ -99,5 +101,11 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
                 .collect::<Vec<_>>()
         })?;
 
-    Ok(generate_ecma(hir, env))
+    Ok(generate_ecma(
+        Hir {
+            functions,
+            span: hir.span,
+        },
+        env,
+    ))
 }

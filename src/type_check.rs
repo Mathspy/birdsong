@@ -4,7 +4,10 @@ use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
 
 use crate::{
-    hir::{HirExpr, HirFunction, HirReference, HirReferenceDefinition, Lowered},
+    hir::{
+        HirBlock, HirExpr, HirFunction, HirFunctionCallExpr, HirReference, HirReferenceDefinition,
+        Lowered, Typed,
+    },
     span::Span,
     ty::{FuncSignature, Ty},
 };
@@ -144,64 +147,79 @@ impl<'a> fmt::Display for TypeErrorDisplay<'a> {
 /// 1. Typecheck all its subexpression
 /// 2. Typecheck it itself
 /// 3. Return the final type that we inferred it to be
-fn type_check_expr(expr: &HirExpr<Lowered>, errors: &ConcurrentVec<TypeError>) -> Option<Ty> {
+fn type_check_expr(
+    expr: HirExpr<Lowered>,
+    errors: &ConcurrentVec<TypeError>,
+) -> Option<HirExpr<Typed>> {
     match expr {
-        HirExpr::UnitLit(_) => Some(Ty::Unit),
-        HirExpr::IntLit(_) => Some(Ty::Int),
+        HirExpr::UnitLit(unit_lit_expr) => Some(HirExpr::UnitLit(unit_lit_expr)),
+        HirExpr::IntLit(int_lit_expr) => Some(HirExpr::IntLit(int_lit_expr)),
         HirExpr::Reference(_) => todo!(),
         HirExpr::FunctionCall(function_call_expr) => {
-            let function_type = match &function_call_expr.callee {
+            let callee_span = function_call_expr.callee.span();
+
+            let callee = match function_call_expr.callee {
                 HirExpr::UnitLit(_) | HirExpr::IntLit(_) => todo!(),
                 HirExpr::Reference(reference) => {
-                    let function_type =
-                        reference
-                            .definition
-                            .as_deref()
-                            .map(|definition| match definition {
-                                HirReferenceDefinition::FunctionDefinition(hir_type_definition) => {
-                                    hir_type_definition.value.clone()
-                                }
-                            });
-
-                    let Some(function_type) = function_type else {
+                    let Some(definition) = reference.definition else {
                         errors.push(TypeError::UnknownFunction {
                             unknown: reference.clone(),
-                            span: function_call_expr.callee.span(),
+                            span: callee_span,
                         });
                         return None;
                     };
 
-                    function_type
+                    let ty = match &*definition {
+                        HirReferenceDefinition::FunctionDefinition(hir_type_definition) => {
+                            hir_type_definition.value.clone()
+                        }
+                    };
+
+                    HirExpr::Reference(HirReference {
+                        definition,
+                        ty,
+                        identifier: reference.identifier,
+                    })
                 }
-                expr @ HirExpr::FunctionCall(_) => match type_check_expr(expr, errors)? {
-                    Ty::Unit => todo!(),
-                    Ty::Int => todo!(),
-                    ty @ Ty::Fn(_) => ty,
-                },
+                expr @ HirExpr::FunctionCall(_) => type_check_expr(expr, errors)?,
             };
 
             let mut args_types = function_call_expr
                 .args
-                .iter()
-                .map(|expr| Some((type_check_expr(expr, errors)?, expr.span())));
+                .into_iter()
+                .map(|expr| type_check_expr(expr, errors));
 
-            let mut function_type = function_type;
+            let mut error = false;
+            let mut args = Vec::new();
+            let mut function_type = callee.ty();
             let remainder = loop {
                 match (function_type, args_types.next()) {
                     (Ty::Fn(func_signature), Some(arg_inferred_type)) => {
                         match arg_inferred_type {
-                            Some((actual_type, arg_span)) if *func_signature.arg != actual_type => {
-                                errors.push(TypeError::ArgumentTypeMismatch {
-                                    call: function_call_expr.callee.span(),
-                                    arg: arg_span,
-                                    expected: Ty::Int,
-                                    found: actual_type,
-                                });
+                            Some(arg) => {
+                                let actual_type = arg.ty();
+                                let arg_span = arg.span();
+
+                                args.push(arg);
+
+                                // The argument's type didn't match the function signature's type we
+                                // will mark this expression as containing an error but keep going
+                                if *func_signature.arg != actual_type {
+                                    error = true;
+
+                                    errors.push(TypeError::ArgumentTypeMismatch {
+                                        call: callee.span(),
+                                        arg: arg_span,
+                                        expected: Ty::Int,
+                                        found: actual_type,
+                                    });
+                                }
                             }
-                            Some(_) | None => {
-                                // The argument type matches the signature or we couldn't infer the
-                                // argument type due to an error, we can keep going without doing
-                                // anything
+                            None => {
+                                // We couldn't infer the argument type due to an error, we keep
+                                // going but mark the expression as containing and let the rest of
+                                // the errors accumlate
+                                error = true;
                             }
                         };
 
@@ -212,7 +230,16 @@ fn type_check_expr(expr: &HirExpr<Lowered>, errors: &ConcurrentVec<TypeError>) -
                 }
             };
 
-            Some(remainder)
+            if error {
+                return None;
+            }
+
+            Some(HirExpr::FunctionCall(Box::new(HirFunctionCallExpr {
+                callee,
+                args,
+                ty: remainder,
+                span: function_call_expr.span,
+            })))
         }
     }
 }
@@ -221,11 +248,11 @@ fn type_check_expr(expr: &HirExpr<Lowered>, errors: &ConcurrentVec<TypeError>) -
 /// 1. Make sure the type returned from last expression matches the return type in signature
 /// 2. Type check all subexpressions inside the function
 pub fn type_check_function(
-    function: &HirFunction<Lowered>,
-) -> Result<(), Box<ConcurrentVec<TypeError>>> {
+    function: HirFunction<Lowered>,
+) -> Result<HirFunction<Typed>, Box<ConcurrentVec<TypeError>>> {
     let errors = Box::new(ConcurrentVec::new());
 
-    let ty = type_check_expr(&function.body.last_expr, &errors);
+    let last_expr = type_check_expr(function.body.last_expr, &errors);
 
     let Some(return_type) = function
         .return_type
@@ -236,15 +263,17 @@ pub fn type_check_function(
         todo!();
     };
 
-    let Some(ty) = ty else {
+    let Some(last_expr) = last_expr else {
         return Err(errors);
     };
 
-    if ty != *return_type {
+    let last_expr_type = last_expr.ty();
+
+    if last_expr_type != *return_type {
         errors.push(TypeError::FunctionReturnTypeMismatch {
             expected: (return_type.clone(), function.return_type.span),
             is_default: function.has_default_return_type,
-            found: (ty, function.body.last_expr.span()),
+            found: (last_expr_type, last_expr.span()),
         });
     }
 
@@ -252,5 +281,14 @@ pub fn type_check_function(
         return Err(errors);
     }
 
-    Ok(())
+    Ok(HirFunction {
+        name: function.name,
+        return_type: function.return_type,
+        body: HirBlock {
+            last_expr,
+            span: function.body.span,
+        },
+        span: function.span,
+        has_default_return_type: function.has_default_return_type,
+    })
 }
