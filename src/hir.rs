@@ -1,8 +1,28 @@
+use std::{collections::HashMap, sync::Arc};
+
 use crate::{
     lex::InternedString,
     parse::{self, Ast},
     span::Span,
 };
+
+pub struct Scope {
+    pub types: HashMap<InternedString, Arc<HirTypeDefinition>>,
+}
+
+pub struct ScopeStack {
+    pub stack: Vec<Scope>,
+}
+
+impl ScopeStack {
+    fn get_type(&self, identifier: InternedString) -> Option<Arc<HirTypeDefinition>> {
+        self.stack
+            .iter()
+            .rev()
+            .find_map(|scope| scope.types.get(&identifier))
+            .map(Arc::clone)
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct HirIntLitExpr {
@@ -11,7 +31,7 @@ pub struct HirIntLitExpr {
     pub span: Span,
 }
 impl HirIntLitExpr {
-    fn from_ast(ast: parse::IntLitExpr) -> HirIntLitExpr {
+    fn from_ast(ast: parse::IntLitExpr, _scope: &ScopeStack) -> HirIntLitExpr {
         HirIntLitExpr {
             value: ast.value,
             span: ast.span,
@@ -24,7 +44,7 @@ pub struct HirUnitLitExpr {
     pub span: Span,
 }
 impl HirUnitLitExpr {
-    fn from_ast(ast: parse::UnitLitExpr) -> HirUnitLitExpr {
+    fn from_ast(ast: parse::UnitLitExpr, _scope: &ScopeStack) -> HirUnitLitExpr {
         HirUnitLitExpr { span: ast.span }
     }
 }
@@ -36,7 +56,7 @@ pub struct HirIdentifier {
     pub span: Span,
 }
 impl HirIdentifier {
-    fn from_ast(ast: parse::Identifier) -> HirIdentifier {
+    fn from_ast(ast: parse::Identifier, _scope: &ScopeStack) -> HirIdentifier {
         HirIdentifier {
             value: ast.value,
             span: ast.span,
@@ -52,13 +72,13 @@ pub struct HirFunctionCallExpr {
     pub span: Span,
 }
 impl HirFunctionCallExpr {
-    fn from_ast(ast: parse::FunctionCallExpr) -> HirFunctionCallExpr {
+    fn from_ast(ast: parse::FunctionCallExpr, scope: &ScopeStack) -> HirFunctionCallExpr {
         HirFunctionCallExpr {
-            callee: HirExpr::from_ast(ast.callee),
+            callee: HirExpr::from_ast(ast.callee, scope),
             args: ast
                 .args
                 .into_iter()
-                .map(|arg| HirExpr::from_ast(arg))
+                .map(|arg| HirExpr::from_ast(arg, scope))
                 .collect(),
             span: ast.span,
         }
@@ -83,20 +103,20 @@ impl HirExpr {
         }
     }
 
-    fn from_ast(ast: parse::Expr) -> HirExpr {
+    fn from_ast(ast: parse::Expr, scope: &ScopeStack) -> HirExpr {
         match ast {
             parse::Expr::UnitLit(unit_lit_expr) => {
-                HirExpr::UnitLit(HirUnitLitExpr::from_ast(unit_lit_expr))
+                HirExpr::UnitLit(HirUnitLitExpr::from_ast(unit_lit_expr, scope))
             }
             parse::Expr::IntLit(int_lit_expr) => {
-                HirExpr::IntLit(HirIntLitExpr::from_ast(int_lit_expr))
+                HirExpr::IntLit(HirIntLitExpr::from_ast(int_lit_expr, scope))
             }
             parse::Expr::Identifier(identifier) => {
-                HirExpr::Identifier(HirIdentifier::from_ast(identifier))
+                HirExpr::Identifier(HirIdentifier::from_ast(identifier, scope))
             }
-            parse::Expr::FunctionCall(function_call_expr) => {
-                HirExpr::FunctionCall(Box::new(HirFunctionCallExpr::from_ast(*function_call_expr)))
-            }
+            parse::Expr::FunctionCall(function_call_expr) => HirExpr::FunctionCall(Box::new(
+                HirFunctionCallExpr::from_ast(*function_call_expr, scope),
+            )),
         }
     }
 }
@@ -108,33 +128,57 @@ pub struct HirBlock {
     pub span: Span,
 }
 impl HirBlock {
-    fn from_ast(ast: parse::Block) -> HirBlock {
+    fn from_ast(ast: parse::Block, scope: &ScopeStack) -> HirBlock {
         HirBlock {
-            last_expr: HirExpr::from_ast(ast.last_expr),
+            last_expr: HirExpr::from_ast(ast.last_expr, scope),
             span: ast.span,
         }
     }
 }
 
-// TODO: This is a TERRIBLE name lol. I can't think of anything better right now
 #[derive(Debug, PartialEq)]
-pub enum HirParseType {
-    Unit(Span),
-    Ident(HirIdentifier),
-}
-impl HirParseType {
-    pub fn span(&self) -> Span {
-        *match self {
-            HirParseType::Unit(span) => span,
-            HirParseType::Ident(HirIdentifier { span, .. }) => span,
-        }
-    }
+pub struct HirType {
+    pub inner: Arc<HirTypeDefinition>,
 
-    fn from_ast(ast: parse::Type) -> HirParseType {
+    /// The span of the literal or identifier or expression with that particular type
+    pub span: Span,
+    /// If this type was the type of an identifier then what was that identifier originally called
+    pub identifier_name: Option<InternedString>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum HirTypeInner {
+    Unit,
+    Int,
+}
+
+/// This represents the original location where the type was defined
+#[derive(Debug, PartialEq)]
+pub struct HirTypeDefinition {
+    pub inner: HirTypeInner,
+    /// If this is None then the type is builtin; it was defined by birdsong itself
+    pub span: Option<Span>,
+}
+
+impl HirType {
+    fn from_ast(ast: parse::Type, scope: &ScopeStack) -> Self {
         match ast {
-            parse::Type::Unit(span) => HirParseType::Unit(span),
-            parse::Type::Ident(identifier) => {
-                HirParseType::Ident(HirIdentifier::from_ast(identifier))
+            parse::Type::Unit(span) => HirType {
+                inner: Arc::new(HirTypeDefinition {
+                    inner: HirTypeInner::Unit,
+                    span: None,
+                }),
+                span,
+                identifier_name: None,
+            },
+            parse::Type::Ident(parse::Identifier { value, span }) => {
+                let definition = scope.get_type(value).expect("TODO");
+
+                HirType {
+                    inner: definition,
+                    span,
+                    identifier_name: Some(value),
+                }
             }
         }
     }
@@ -143,7 +187,7 @@ impl HirParseType {
 #[derive(Debug, PartialEq)]
 pub struct HirFunction {
     pub name: HirIdentifier,
-    pub return_type: HirParseType,
+    pub return_type: HirType,
     pub body: HirBlock,
 
     pub span: Span,
@@ -152,20 +196,27 @@ pub struct HirFunction {
 }
 
 impl HirFunction {
-    fn from_ast(ast: parse::Function) -> Self {
+    fn from_ast(ast: parse::Function, scope: &ScopeStack) -> Self {
         let (return_type, has_default_return_type) = match ast.return_type {
-            Some(ty) => (HirParseType::from_ast(ty), false),
+            Some(ty) => (HirType::from_ast(ty, scope), false),
             None => (
-                HirParseType::Unit(Span::new(ast.args.end, ast.args.end + 1)),
+                HirType {
+                    inner: Arc::new(HirTypeDefinition {
+                        inner: HirTypeInner::Unit,
+                        span: None,
+                    }),
+                    span: Span::new(ast.args.end, ast.args.end + 1),
+                    identifier_name: None,
+                },
                 true,
             ),
         };
 
         Self {
-            name: HirIdentifier::from_ast(ast.name),
+            name: HirIdentifier::from_ast(ast.name, scope),
             return_type,
             has_default_return_type,
-            body: HirBlock::from_ast(ast.body),
+            body: HirBlock::from_ast(ast.body, scope),
             span: ast.span,
         }
     }
@@ -180,12 +231,12 @@ pub struct Hir {
 }
 
 impl Hir {
-    pub fn from_ast(ast: Ast) -> Self {
+    pub fn from_ast(ast: Ast, scope: &ScopeStack) -> Self {
         Self {
             functions: ast
                 .functions
                 .into_iter()
-                .map(|function| HirFunction::from_ast(function))
+                .map(|function| HirFunction::from_ast(function, scope))
                 .collect(),
             span: ast.span,
         }

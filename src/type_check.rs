@@ -4,7 +4,7 @@ use boxcar::Vec as ConcurrentVec;
 
 use crate::{
     Scope,
-    hir::{HirExpr, HirFunction},
+    hir::{HirExpr, HirFunction, HirType, HirTypeInner},
     span::Span,
 };
 
@@ -20,6 +20,15 @@ pub enum Ty {
     Unit,
     Int,
     Fn(FuncSignature),
+}
+
+impl From<&HirType> for Ty {
+    fn from(value: &HirType) -> Self {
+        match value.inner.inner {
+            HirTypeInner::Unit => Ty::Unit,
+            HirTypeInner::Int => Ty::Int,
+        }
+    }
 }
 
 impl fmt::Display for Ty {
@@ -217,9 +226,7 @@ pub fn type_check_function(
 
     let ty = type_check_expr(&function.body.last_expr, env, &errors);
 
-    let Some(return_type) = env.get_type(&function.return_type) else {
-        todo!();
-    };
+    let return_type = Ty::from(&function.return_type);
 
     let Some(ty) = ty else {
         return Err(errors);
@@ -227,7 +234,7 @@ pub fn type_check_function(
 
     if ty != return_type {
         errors.push(TypeError::FunctionReturnTypeMismatch {
-            expected: (return_type, function.return_type.span()),
+            expected: (return_type, function.return_type.span),
             is_default: function.has_default_return_type,
             found: (ty, function.body.last_expr.span()),
         });

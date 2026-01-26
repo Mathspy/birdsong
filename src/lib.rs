@@ -8,7 +8,7 @@ mod type_check;
 
 use crate::{
     ecma_generate::generate_ecma,
-    hir::{Hir, HirIdentifier, HirParseType},
+    hir::Hir,
     lex::{InternedString, Lexer},
     parse::{ParseError, Parser},
     standard_library::Func,
@@ -56,7 +56,6 @@ impl Diagnostic for CompileError {
 #[derive(Clone)]
 pub struct Scope {
     functions: Arc<HashMap<InternedString, Func>>,
-    types: Arc<HashMap<InternedString, Ty>>,
 
     visted_builtin_functions: Arc<ConcurrentVec<Func>>,
     interner: Arc<ThreadedRodeo>,
@@ -69,13 +68,6 @@ impl Scope {
 
     fn mark_visited_function(&self, func: &Func) {
         self.visted_builtin_functions.push(*func);
-    }
-
-    fn get_type(&self, return_type: &HirParseType) -> Option<Ty> {
-        match return_type {
-            HirParseType::Unit(_) => Some(Ty::Unit),
-            HirParseType::Ident(HirIdentifier { value, .. }) => self.types.get(value).cloned(),
-        }
     }
 }
 
@@ -91,7 +83,8 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
             })
             .collect::<Vec<_>>()
     })?;
-    let hir = Hir::from_ast(ast);
+    let scopes = hir::ScopeStack::standard_library(Arc::clone(&interner));
+    let hir = Hir::from_ast(ast, &scopes);
     let env = Scope::standard_library(interner);
     hir.functions
         .iter()
