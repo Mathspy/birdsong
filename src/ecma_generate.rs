@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::{
     Scope,
-    hir::{Hir, HirExpr, HirFunction},
+    hir::{Hir, HirExpr, HirFunction, Lowered},
 };
 
 use birdsong_ecma::{
@@ -11,8 +11,11 @@ use birdsong_ecma::{
     EcmaNumericLiteral, EcmaReturnStatement, EcmaStatement,
 };
 
-pub fn generate_ecma(ast: Hir, env: Scope) -> String {
-    fn generate_ecma_from_function(function: &HirFunction, scope: &Scope) -> EcmaStatement {
+pub fn generate_ecma(ast: Hir<Lowered>, env: Scope) -> String {
+    fn generate_ecma_from_function(
+        function: &HirFunction<Lowered>,
+        scope: &Scope,
+    ) -> EcmaStatement {
         EcmaStatement::DeclarationStatement(Box::new(EcmaDeclarationStatement {
             kind: EcmaDeclarationStatementKind::Const,
             name: Cow::Owned(scope.interner.resolve(&function.name.value).to_owned()),
@@ -27,7 +30,7 @@ pub fn generate_ecma(ast: Hir, env: Scope) -> String {
         }))
     }
 
-    fn generate_ecma_from_expr(expr: &HirExpr, scope: &Scope) -> EcmaExpression {
+    fn generate_ecma_from_expr(expr: &HirExpr<Lowered>, scope: &Scope) -> EcmaExpression {
         match expr {
             // TODO: Is this the best we can convert the unit type to?
             // Technically null occupies a similar role to the unit type, a type which is inhabited

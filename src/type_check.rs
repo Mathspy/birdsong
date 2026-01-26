@@ -4,7 +4,7 @@ use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
 
 use crate::{
-    hir::{HirExpr, HirFunction, HirReference, HirReferenceDefinition},
+    hir::{HirExpr, HirFunction, HirReference, HirReferenceDefinition, Lowered},
     span::Span,
     ty::{FuncSignature, Ty},
 };
@@ -46,7 +46,7 @@ pub enum TypeError {
         found: (Ty, Span),
     },
     UnknownFunction {
-        unknown: HirReference,
+        unknown: HirReference<Lowered>,
         span: Span,
     },
     ArgumentTypeMismatch {
@@ -144,7 +144,7 @@ impl<'a> fmt::Display for TypeErrorDisplay<'a> {
 /// 1. Typecheck all its subexpression
 /// 2. Typecheck it itself
 /// 3. Return the final type that we inferred it to be
-fn type_check_expr(expr: &HirExpr, errors: &ConcurrentVec<TypeError>) -> Option<Ty> {
+fn type_check_expr(expr: &HirExpr<Lowered>, errors: &ConcurrentVec<TypeError>) -> Option<Ty> {
     match expr {
         HirExpr::UnitLit(_) => Some(Ty::Unit),
         HirExpr::IntLit(_) => Some(Ty::Int),
@@ -220,7 +220,9 @@ fn type_check_expr(expr: &HirExpr, errors: &ConcurrentVec<TypeError>) -> Option<
 /// To type check a function we:
 /// 1. Make sure the type returned from last expression matches the return type in signature
 /// 2. Type check all subexpressions inside the function
-pub fn type_check_function(function: &HirFunction) -> Result<(), Box<ConcurrentVec<TypeError>>> {
+pub fn type_check_function(
+    function: &HirFunction<Lowered>,
+) -> Result<(), Box<ConcurrentVec<TypeError>>> {
     let errors = Box::new(ConcurrentVec::new());
 
     let ty = type_check_expr(&function.body.last_expr, &errors);

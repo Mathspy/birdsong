@@ -65,21 +65,29 @@ pub enum HirReferenceDefinition {
     FunctionDefinition(Arc<HirTypeDefinition>),
 }
 
-#[derive(Debug, PartialEq, Clone)]
-pub struct HirReference {
-    // TODO: Fix this and the other comment that's like it to explain "what represents an error"
-    // properly
-    /// This represents an error, but we delay resolving it to type checking phase to be resolved
-    /// with the rest of the type checking errors
-    ///
+pub trait HirStage {
+    type ReferenceDefinition: std::fmt::Debug + PartialEq + Clone;
+}
+
+#[derive(Debug, Clone)]
+pub struct Lowered;
+
+impl HirStage for Lowered {
     /// A type without a definition means we couldn't locate the type an identifier was referring to
-    pub definition: Option<Arc<HirReferenceDefinition>>,
+    /// which is an error. However, we delay resolving it to type checking phase to be resolved with
+    /// the rest of the type checking errors this leaves lowering to be an errorless stage
+    type ReferenceDefinition = Option<Arc<HirReferenceDefinition>>;
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct HirReference<P: HirStage> {
+    pub definition: P::ReferenceDefinition,
 
     pub identifier: Identifier,
 }
 
-impl HirReference {
-    fn from_ast(ast: Identifier, scope: &ScopeStack) -> HirReference {
+impl HirReference<Lowered> {
+    fn from_ast(ast: Identifier, scope: &ScopeStack) -> HirReference<Lowered> {
         HirReference {
             definition: scope.get_reference(ast.value),
             identifier: ast,
@@ -88,14 +96,14 @@ impl HirReference {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirFunctionCallExpr {
-    pub callee: HirExpr,
-    pub args: Vec<HirExpr>,
+pub struct HirFunctionCallExpr<P: HirStage> {
+    pub callee: HirExpr<P>,
+    pub args: Vec<HirExpr<P>>,
 
     pub span: Span,
 }
-impl HirFunctionCallExpr {
-    fn from_ast(ast: parse::FunctionCallExpr, scope: &ScopeStack) -> HirFunctionCallExpr {
+impl HirFunctionCallExpr<Lowered> {
+    fn from_ast(ast: parse::FunctionCallExpr, scope: &ScopeStack) -> HirFunctionCallExpr<Lowered> {
         HirFunctionCallExpr {
             callee: HirExpr::from_ast(ast.callee, scope),
             args: ast
@@ -109,14 +117,17 @@ impl HirFunctionCallExpr {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum HirExpr {
+pub enum HirExpr<P: HirStage> {
     UnitLit(HirUnitLitExpr),
     IntLit(HirIntLitExpr),
-    Reference(HirReference),
-    FunctionCall(Box<HirFunctionCallExpr>),
+    Reference(HirReference<P>),
+    FunctionCall(Box<HirFunctionCallExpr<P>>),
 }
 
-impl HirExpr {
+impl<P> HirExpr<P>
+where
+    P: HirStage,
+{
     pub fn span(&self) -> Span {
         match self {
             HirExpr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
@@ -125,8 +136,10 @@ impl HirExpr {
             HirExpr::FunctionCall(function_call_expr) => function_call_expr.span,
         }
     }
+}
 
-    fn from_ast(ast: parse::Expr, scope: &ScopeStack) -> HirExpr {
+impl HirExpr<Lowered> {
+    fn from_ast(ast: parse::Expr, scope: &ScopeStack) -> HirExpr<Lowered> {
         match ast {
             parse::Expr::UnitLit(unit_lit_expr) => {
                 HirExpr::UnitLit(HirUnitLitExpr::from_ast(unit_lit_expr, scope))
@@ -145,13 +158,13 @@ impl HirExpr {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirBlock {
-    pub last_expr: HirExpr,
+pub struct HirBlock<P: HirStage> {
+    pub last_expr: HirExpr<P>,
 
     pub span: Span,
 }
-impl HirBlock {
-    fn from_ast(ast: parse::Block, scope: &ScopeStack) -> HirBlock {
+impl HirBlock<Lowered> {
+    fn from_ast(ast: parse::Block, scope: &ScopeStack) -> HirBlock<Lowered> {
         HirBlock {
             last_expr: HirExpr::from_ast(ast.last_expr, scope),
             span: ast.span,
@@ -207,18 +220,18 @@ impl HirType {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirFunction {
+pub struct HirFunction<P: HirStage> {
     pub name: Identifier,
     pub return_type: HirType,
-    pub body: HirBlock,
+    pub body: HirBlock<P>,
 
     pub span: Span,
     /// Only used for error reporting, not required for HIR processing
     pub has_default_return_type: bool,
 }
 
-impl HirFunction {
-    fn from_ast(ast: parse::Function, scope: &ScopeStack) -> Self {
+impl HirFunction<Lowered> {
+    fn from_ast(ast: parse::Function, scope: &ScopeStack) -> HirFunction<Lowered> {
         let (return_type, has_default_return_type) = match ast.return_type {
             Some(ty) => (HirType::from_ast(ty, scope), false),
             None => (
@@ -247,14 +260,14 @@ impl HirFunction {
 
 /// This is the High-level Intermediate Representation of a Birdsong program
 #[derive(Debug, PartialEq)]
-pub struct Hir {
-    pub functions: Vec<HirFunction>,
+pub struct Hir<P: HirStage> {
+    pub functions: Vec<HirFunction<P>>,
 
     pub span: Span,
 }
 
-impl Hir {
-    pub fn from_ast(ast: Ast, scope: &ScopeStack) -> Self {
+impl Hir<Lowered> {
+    pub fn from_ast(ast: Ast, scope: &ScopeStack) -> Hir<Lowered> {
         Self {
             functions: ast
                 .functions
