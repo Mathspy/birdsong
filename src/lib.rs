@@ -8,8 +8,9 @@ mod type_check;
 
 use crate::{
     ecma_generate::generate_ecma,
+    hir::{Hir, HirIdentifier, HirParseType},
     lex::{InternedString, Lexer},
-    parse::{Identifier, ParseError, ParseType, Parser},
+    parse::{ParseError, Parser},
     standard_library::Func,
     type_check::{Ty, TypeError, type_check_function},
 };
@@ -70,10 +71,10 @@ impl Scope {
         self.visted_builtin_functions.push(*func);
     }
 
-    fn get_type(&self, return_type: &ParseType) -> Option<Ty> {
+    fn get_type(&self, return_type: &HirParseType) -> Option<Ty> {
         match return_type {
-            ParseType::Unit(_) => Some(Ty::Unit),
-            ParseType::Ident(Identifier { value, .. }) => self.types.get(value).cloned(),
+            HirParseType::Unit(_) => Some(Ty::Unit),
+            HirParseType::Ident(HirIdentifier { value, .. }) => self.types.get(value).cloned(),
         }
     }
 }
@@ -90,8 +91,9 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
             })
             .collect::<Vec<_>>()
     })?;
+    let hir = Hir::from_ast(ast);
     let env = Scope::standard_library(interner);
-    ast.functions
+    hir.functions
         .iter()
         .try_for_each(|function| type_check_function(function, &env))
         .map_err(|errors| {
@@ -104,5 +106,5 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
                 .collect::<Vec<_>>()
         })?;
 
-    Ok(generate_ecma(ast, env))
+    Ok(generate_ecma(hir, env))
 }

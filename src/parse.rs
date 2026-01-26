@@ -40,17 +40,6 @@ pub enum Expr {
     FunctionCall(Box<FunctionCallExpr>),
 }
 
-impl Expr {
-    pub fn span(&self) -> Span {
-        match self {
-            Expr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
-            Expr::IntLit(int_lit_expr) => int_lit_expr.span,
-            Expr::Identifier(identifier) => identifier.span,
-            Expr::FunctionCall(function_call_expr) => function_call_expr.span,
-        }
-    }
-}
-
 #[derive(Debug, PartialEq)]
 pub struct Block {
     pub last_expr: Expr,
@@ -63,14 +52,6 @@ pub struct Block {
 pub enum ParseType {
     Unit(Span),
     Ident(Identifier),
-}
-impl ParseType {
-    pub fn span(&self) -> Span {
-        *match self {
-            ParseType::Unit(span) => span,
-            ParseType::Ident(Identifier { span, .. }) => span,
-        }
-    }
 }
 
 #[derive(Debug, PartialEq)]

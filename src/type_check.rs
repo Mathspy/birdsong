@@ -4,7 +4,7 @@ use boxcar::Vec as ConcurrentVec;
 
 use crate::{
     Scope,
-    parse::{Expr, Function},
+    hir::{HirExpr, HirFunction},
     span::Span,
 };
 
@@ -141,15 +141,15 @@ impl fmt::Display for TypeError {
 /// 1. Typecheck all its subexpression
 /// 2. Typecheck it itself
 /// 3. Return the final type that we inferred it to be
-fn type_check_expr(expr: &Expr, env: &Scope, errors: &ConcurrentVec<TypeError>) -> Option<Ty> {
+fn type_check_expr(expr: &HirExpr, env: &Scope, errors: &ConcurrentVec<TypeError>) -> Option<Ty> {
     match expr {
-        Expr::UnitLit(_) => Some(Ty::Unit),
-        Expr::IntLit(_) => Some(Ty::Int),
-        Expr::Identifier(_) => todo!(),
-        Expr::FunctionCall(function_call_expr) => {
+        HirExpr::UnitLit(_) => Some(Ty::Unit),
+        HirExpr::IntLit(_) => Some(Ty::Int),
+        HirExpr::Identifier(_) => todo!(),
+        HirExpr::FunctionCall(function_call_expr) => {
             let function_type = match &function_call_expr.callee {
-                Expr::UnitLit(_) | Expr::IntLit(_) => todo!(),
-                Expr::Identifier(identifier) => {
+                HirExpr::UnitLit(_) | HirExpr::IntLit(_) => todo!(),
+                HirExpr::Identifier(identifier) => {
                     let function_type = env.get_func(identifier.value);
 
                     let Some(function_type) = function_type else {
@@ -162,7 +162,7 @@ fn type_check_expr(expr: &Expr, env: &Scope, errors: &ConcurrentVec<TypeError>) 
 
                     Ty::Fn(function_type.signature())
                 }
-                expr @ Expr::FunctionCall(_) => match type_check_expr(expr, env, errors)? {
+                expr @ HirExpr::FunctionCall(_) => match type_check_expr(expr, env, errors)? {
                     Ty::Unit => todo!(),
                     Ty::Int => todo!(),
                     ty @ Ty::Fn(_) => ty,
@@ -210,7 +210,7 @@ fn type_check_expr(expr: &Expr, env: &Scope, errors: &ConcurrentVec<TypeError>) 
 /// 1. Make sure the type returned from last expression matches the return type in signature
 /// 2. Type check all subexpressions inside the function
 pub fn type_check_function(
-    function: &Function,
+    function: &HirFunction,
     env: &Scope,
 ) -> Result<(), Box<ConcurrentVec<TypeError>>> {
     let errors = Box::new(ConcurrentVec::new());

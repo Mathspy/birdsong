@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::{
     Scope,
-    parse::{Ast, Expr, Function},
+    hir::{Hir, HirExpr, HirFunction},
     standard_library::Func,
 };
 
@@ -12,8 +12,8 @@ use birdsong_ecma::{
     EcmaNumericLiteral, EcmaReturnStatement, EcmaStatement,
 };
 
-pub fn generate_ecma(ast: Ast, env: Scope) -> String {
-    fn generate_ecma_from_function(function: &Function, scope: &Scope) -> EcmaStatement {
+pub fn generate_ecma(ast: Hir, env: Scope) -> String {
+    fn generate_ecma_from_function(function: &HirFunction, scope: &Scope) -> EcmaStatement {
         EcmaStatement::DeclarationStatement(Box::new(EcmaDeclarationStatement {
             kind: EcmaDeclarationStatementKind::Const,
             name: Cow::Owned(scope.interner.resolve(&function.name.value).to_owned()),
@@ -28,22 +28,22 @@ pub fn generate_ecma(ast: Ast, env: Scope) -> String {
         }))
     }
 
-    fn generate_ecma_from_expr(expr: &Expr, scope: &Scope) -> EcmaExpression {
+    fn generate_ecma_from_expr(expr: &HirExpr, scope: &Scope) -> EcmaExpression {
         match expr {
             // TODO: Is this the best we can convert the unit type to?
             // Technically null occupies a similar role to the unit type, a type which is inhabited
             // by only one value.
-            Expr::UnitLit(_) => EcmaExpression::NullExpression,
-            Expr::IntLit(int) => {
+            HirExpr::UnitLit(_) => EcmaExpression::NullExpression,
+            HirExpr::IntLit(int) => {
                 EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral::Int(int.value)))
             }
-            Expr::Identifier(identifier) => {
+            HirExpr::Identifier(identifier) => {
                 EcmaExpression::IdentifierExpression(Box::new(EcmaIdentifierExpression {
                     id: scope.interner.resolve(&identifier.value).to_owned().into(),
                 }))
             }
-            Expr::FunctionCall(function_call_expr) => {
-                if let Expr::Identifier(identifier) = &function_call_expr.callee {
+            HirExpr::FunctionCall(function_call_expr) => {
+                if let HirExpr::Identifier(identifier) = &function_call_expr.callee {
                     let Some(function_to_call) = scope.get_func(identifier.value) else {
                         unreachable!("TODO why it's unreachable");
                     };

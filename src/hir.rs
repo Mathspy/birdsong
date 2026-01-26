@@ -171,7 +171,7 @@ pub struct Hir {
 }
 
 impl Hir {
-    fn from_ast(ast: Ast) -> Self {
+    pub fn from_ast(ast: Ast) -> Self {
         Self {
             functions: ast
                 .functions
