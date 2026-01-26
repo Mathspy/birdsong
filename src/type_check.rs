@@ -150,10 +150,10 @@ impl<'a> fmt::Display for TypeErrorDisplay<'a> {
 fn type_check_expr(
     expr: HirExpr<Lowered>,
     errors: &ConcurrentVec<TypeError>,
-) -> Option<HirExpr<Typed>> {
+) -> Result<HirExpr<Typed>, ()> {
     match expr {
-        HirExpr::UnitLit(unit_lit_expr) => Some(HirExpr::UnitLit(unit_lit_expr)),
-        HirExpr::IntLit(int_lit_expr) => Some(HirExpr::IntLit(int_lit_expr)),
+        HirExpr::UnitLit(unit_lit_expr) => Ok(HirExpr::UnitLit(unit_lit_expr)),
+        HirExpr::IntLit(int_lit_expr) => Ok(HirExpr::IntLit(int_lit_expr)),
         HirExpr::Reference(_) => todo!(),
         HirExpr::FunctionCall(function_call_expr) => {
             let callee_span = function_call_expr.callee.span();
@@ -166,7 +166,7 @@ fn type_check_expr(
                             unknown: reference.clone(),
                             span: callee_span,
                         });
-                        return None;
+                        return Err(());
                     };
 
                     let ty = match &*definition {
@@ -196,7 +196,7 @@ fn type_check_expr(
                 match (function_type, args_types.next()) {
                     (Ty::Fn(func_signature), Some(arg_inferred_type)) => {
                         match arg_inferred_type {
-                            Some(arg) => {
+                            Ok(arg) => {
                                 let actual_type = arg.ty();
                                 let arg_span = arg.span();
 
@@ -215,7 +215,7 @@ fn type_check_expr(
                                     });
                                 }
                             }
-                            None => {
+                            Err(()) => {
                                 // We couldn't infer the argument type due to an error, we keep
                                 // going but mark the expression as containing and let the rest of
                                 // the errors accumlate
@@ -231,10 +231,10 @@ fn type_check_expr(
             };
 
             if error {
-                return None;
+                return Err(());
             }
 
-            Some(HirExpr::FunctionCall(Box::new(HirFunctionCallExpr {
+            Ok(HirExpr::FunctionCall(Box::new(HirFunctionCallExpr {
                 callee,
                 args,
                 ty: remainder,
@@ -263,7 +263,7 @@ pub fn type_check_function(
         todo!();
     };
 
-    let Some(last_expr) = last_expr else {
+    let Ok(last_expr) = last_expr else {
         return Err(errors);
     };
 
