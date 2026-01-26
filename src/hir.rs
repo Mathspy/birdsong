@@ -4,6 +4,7 @@ use crate::{
     lex::InternedString,
     parse::{self, Ast},
     span::Span,
+    ty::Ty,
 };
 
 pub struct Scope {
@@ -138,7 +139,7 @@ impl HirBlock {
 
 #[derive(Debug, PartialEq)]
 pub struct HirType {
-    pub inner: Arc<HirTypeDefinition>,
+    pub definition: Arc<HirTypeDefinition>,
 
     /// The span of the literal or identifier or expression with that particular type
     pub span: Span,
@@ -146,16 +147,10 @@ pub struct HirType {
     pub identifier_name: Option<InternedString>,
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) enum HirTypeInner {
-    Unit,
-    Int,
-}
-
 /// This represents the original location where the type was defined
 #[derive(Debug, PartialEq)]
 pub struct HirTypeDefinition {
-    pub inner: HirTypeInner,
+    pub value: Ty,
     /// If this is None then the type is builtin; it was defined by birdsong itself
     pub span: Option<Span>,
 }
@@ -164,8 +159,8 @@ impl HirType {
     fn from_ast(ast: parse::Type, scope: &ScopeStack) -> Self {
         match ast {
             parse::Type::Unit(span) => HirType {
-                inner: Arc::new(HirTypeDefinition {
-                    inner: HirTypeInner::Unit,
+                definition: Arc::new(HirTypeDefinition {
+                    value: Ty::Unit,
                     span: None,
                 }),
                 span,
@@ -175,7 +170,7 @@ impl HirType {
                 let definition = scope.get_type(value).expect("TODO");
 
                 HirType {
-                    inner: definition,
+                    definition,
                     span,
                     identifier_name: Some(value),
                 }
@@ -201,8 +196,8 @@ impl HirFunction {
             Some(ty) => (HirType::from_ast(ty, scope), false),
             None => (
                 HirType {
-                    inner: Arc::new(HirTypeDefinition {
-                        inner: HirTypeInner::Unit,
+                    definition: Arc::new(HirTypeDefinition {
+                        value: Ty::Unit,
                         span: None,
                     }),
                     span: Span::new(ast.args.end, ast.args.end + 1),

@@ -4,32 +4,10 @@ use boxcar::Vec as ConcurrentVec;
 
 use crate::{
     Scope,
-    hir::{HirExpr, HirFunction, HirType, HirTypeInner},
+    hir::{HirExpr, HirFunction},
     span::Span,
+    ty::{FuncSignature, Ty},
 };
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FuncSignature {
-    pub arg: Box<Ty>,
-    pub return_type: Box<Ty>,
-}
-
-/// Currently includes built in types only
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Ty {
-    Unit,
-    Int,
-    Fn(FuncSignature),
-}
-
-impl From<&HirType> for Ty {
-    fn from(value: &HirType) -> Self {
-        match value.inner.inner {
-            HirTypeInner::Unit => Ty::Unit,
-            HirTypeInner::Int => Ty::Int,
-        }
-    }
-}
 
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -226,15 +204,15 @@ pub fn type_check_function(
 
     let ty = type_check_expr(&function.body.last_expr, env, &errors);
 
-    let return_type = Ty::from(&function.return_type);
+    let return_type = &function.return_type.definition.value;
 
     let Some(ty) = ty else {
         return Err(errors);
     };
 
-    if ty != return_type {
+    if ty != *return_type {
         errors.push(TypeError::FunctionReturnTypeMismatch {
-            expected: (return_type, function.return_type.span),
+            expected: (return_type.clone(), function.return_type.span),
             is_default: function.has_default_return_type,
             found: (ty, function.body.last_expr.span()),
         });

@@ -4,6 +4,7 @@ mod lex;
 mod parse;
 mod span;
 mod standard_library;
+mod ty;
 mod type_check;
 
 use crate::{
@@ -12,7 +13,7 @@ use crate::{
     lex::{InternedString, Lexer},
     parse::{ParseError, Parser},
     standard_library::Func,
-    type_check::{Ty, TypeError, type_check_function},
+    type_check::{TypeError, type_check_function},
 };
 use std::{collections::HashMap, fmt, sync::Arc};
 

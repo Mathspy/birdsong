@@ -3,7 +3,10 @@ use std::{collections::HashMap, sync::Arc};
 use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
 
-use crate::{Scope, Ty, hir, type_check::FuncSignature};
+use crate::{
+    Scope, hir,
+    ty::{FuncSignature, Ty},
+};
 
 /// Currently includes built in functions only
 // TODO: This can be moved to type checking once it's not just standard library functions
@@ -44,7 +47,7 @@ impl hir::ScopeStack {
                 types: HashMap::from([(
                     interner.get_or_intern("int"),
                     Arc::new(hir::HirTypeDefinition {
-                        inner: hir::HirTypeInner::Int,
+                        value: Ty::Int,
                         span: None,
                     }),
                 )]),
