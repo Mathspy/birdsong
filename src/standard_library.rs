@@ -50,7 +50,8 @@ impl hir::ScopeStack {
                     interner.get_or_intern("int"),
                     Arc::new(hir::HirTypeDefinition {
                         value: Ty::Int,
-                        span: None,
+                        // int type is builtin
+                        span: Span::builtin(),
                     }),
                 )]),
                 references: HashMap::from([(
@@ -64,8 +65,10 @@ impl hir::ScopeStack {
                                     return_type: Box::new(Ty::Int),
                                 })),
                             }),
-                            span: None,
+                            // add function's definition is builtin
+                            span: Span::builtin(),
                         })),
+                        // add function's return type is builtin
                         span: Span::builtin(),
                         identifier_name: None,
                     })),

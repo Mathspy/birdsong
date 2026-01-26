@@ -177,8 +177,8 @@ pub struct HirType {
 #[derive(Debug, PartialEq)]
 pub struct HirTypeDefinition {
     pub value: Ty,
-    /// If this is None then the type is builtin; it was defined by birdsong itself
-    pub span: Option<Span>,
+
+    pub span: Span,
 }
 
 impl HirType {
@@ -187,7 +187,8 @@ impl HirType {
             parse::Type::Unit(span) => HirType {
                 definition: Some(Arc::new(HirTypeDefinition {
                     value: Ty::Unit,
-                    span: None,
+                    // unit type is builtin
+                    span: Span::builtin(),
                 })),
                 span,
                 identifier_name: None,
@@ -224,7 +225,8 @@ impl HirFunction {
                 HirType {
                     definition: Some(Arc::new(HirTypeDefinition {
                         value: Ty::Unit,
-                        span: None,
+                        // unit type is builtin
+                        span: Span::builtin(),
                     })),
                     span: Span::new(ast.args.end, ast.args.end + 1),
                     identifier_name: None,
