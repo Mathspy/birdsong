@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::{
     Scope,
-    hir::{Hir, HirExpr, HirFunction, Typed},
+    hir::{Expr, Function, Hir, Typed},
 };
 
 use birdsong_ecma::{
@@ -12,7 +12,7 @@ use birdsong_ecma::{
 };
 
 pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
-    fn generate_ecma_from_function(function: &HirFunction<Typed>, scope: &Scope) -> EcmaStatement {
+    fn generate_ecma_from_function(function: &Function<Typed>, scope: &Scope) -> EcmaStatement {
         EcmaStatement::DeclarationStatement(Box::new(EcmaDeclarationStatement {
             kind: EcmaDeclarationStatementKind::Const,
             name: Cow::Owned(scope.interner.resolve(&function.name.value).to_owned()),
@@ -27,16 +27,16 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
         }))
     }
 
-    fn generate_ecma_from_expr(expr: &HirExpr<Typed>, scope: &Scope) -> EcmaExpression {
+    fn generate_ecma_from_expr(expr: &Expr<Typed>, scope: &Scope) -> EcmaExpression {
         match expr {
             // TODO: Is this the best we can convert the unit type to?
             // Technically null occupies a similar role to the unit type, a type which is inhabited
             // by only one value.
-            HirExpr::UnitLit(_) => EcmaExpression::NullExpression,
-            HirExpr::IntLit(int) => {
+            Expr::UnitLit(_) => EcmaExpression::NullExpression,
+            Expr::IntLit(int) => {
                 EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral::Int(int.value)))
             }
-            HirExpr::Reference(reference) => {
+            Expr::Reference(reference) => {
                 EcmaExpression::IdentifierExpression(Box::new(EcmaIdentifierExpression {
                     id: scope
                         .interner
@@ -45,8 +45,8 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
                         .into(),
                 }))
             }
-            HirExpr::FunctionCall(function_call_expr) => {
-                if let HirExpr::Reference(reference) = &function_call_expr.callee {
+            Expr::FunctionCall(function_call_expr) => {
+                if let Expr::Reference(reference) = &function_call_expr.callee {
                     scope.mark_visited_function(reference.identifier.value);
                 }
 

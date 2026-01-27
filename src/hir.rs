@@ -10,8 +10,8 @@ use crate::{
 };
 
 pub struct Scope {
-    pub types: HashMap<InternedString, Arc<HirTypeDefinition>>,
-    pub references: HashMap<InternedString, Arc<HirReferenceDefinition>>,
+    pub types: HashMap<InternedString, Arc<TypeDefinition>>,
+    pub references: HashMap<InternedString, Arc<ReferenceDefinition>>,
 }
 
 pub struct ScopeStack {
@@ -19,7 +19,7 @@ pub struct ScopeStack {
 }
 
 impl ScopeStack {
-    fn get_type(&self, identifier: InternedString) -> Option<Arc<HirTypeDefinition>> {
+    fn get_type(&self, identifier: InternedString) -> Option<Arc<TypeDefinition>> {
         self.stack.iter().rev().find_map(|scope| {
             scope
                 .types
@@ -28,7 +28,7 @@ impl ScopeStack {
         })
     }
 
-    pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<HirReferenceDefinition>> {
+    pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<ReferenceDefinition>> {
         self.stack.iter().rev().find_map(|scope| {
             scope
                 .references
@@ -37,7 +37,7 @@ impl ScopeStack {
         })
     }
 
-    pub fn push_reference(&self, identifier: InternedString, definition: HirReferenceDefinition) {
+    pub fn push_reference(&self, identifier: InternedString, definition: ReferenceDefinition) {
         self.stack
             .last()
             .expect("TODO")
@@ -48,14 +48,14 @@ impl ScopeStack {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirIntLitExpr {
+pub struct IntLitExpr {
     pub value: i64,
 
     pub span: Span,
 }
-impl HirIntLitExpr {
-    fn from_ast(ast: parse::IntLitExpr, _scope: &ScopeStack) -> HirIntLitExpr {
-        HirIntLitExpr {
+impl IntLitExpr {
+    fn from_ast(ast: parse::IntLitExpr, _scope: &ScopeStack) -> IntLitExpr {
+        IntLitExpr {
             value: ast.value,
             span: ast.span,
         }
@@ -63,22 +63,22 @@ impl HirIntLitExpr {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirUnitLitExpr {
+pub struct UnitLitExpr {
     pub span: Span,
 }
-impl HirUnitLitExpr {
-    fn from_ast(ast: parse::UnitLitExpr, _scope: &ScopeStack) -> HirUnitLitExpr {
-        HirUnitLitExpr { span: ast.span }
+impl UnitLitExpr {
+    fn from_ast(ast: parse::UnitLitExpr, _scope: &ScopeStack) -> UnitLitExpr {
+        UnitLitExpr { span: ast.span }
     }
 }
 
 #[derive(Debug, PartialEq)]
-pub enum HirReferenceDefinition {
+pub enum ReferenceDefinition {
     // This needs to have the arguments as well it should have the entire function signature
-    FunctionDefinition(Arc<HirTypeDefinition>),
+    FunctionDefinition(Arc<TypeDefinition>),
 }
 
-pub trait HirStage {
+pub trait Stage {
     type ReferenceDefinition: std::fmt::Debug + PartialEq + Clone;
     type Type: std::fmt::Debug + PartialEq + Clone;
 }
@@ -86,33 +86,33 @@ pub trait HirStage {
 #[derive(Debug, Clone)]
 pub struct Lowered;
 
-impl HirStage for Lowered {
+impl Stage for Lowered {
     /// A type without a definition means we couldn't locate the type an identifier was referring to
     /// which is an error. However, we delay resolving it to type checking phase to be resolved with
     /// the rest of the type checking errors this leaves lowering to be an errorless stage
-    type ReferenceDefinition = Option<Arc<HirReferenceDefinition>>;
+    type ReferenceDefinition = Option<Arc<ReferenceDefinition>>;
     type Type = ();
 }
 
 #[derive(Debug, Clone)]
 pub struct Typed;
 
-impl HirStage for Typed {
-    type ReferenceDefinition = Arc<HirReferenceDefinition>;
+impl Stage for Typed {
+    type ReferenceDefinition = Arc<ReferenceDefinition>;
     type Type = Ty;
 }
 
 #[derive(Debug, PartialEq, Clone)]
-pub struct HirReference<P: HirStage> {
-    pub definition: P::ReferenceDefinition,
-    pub ty: P::Type,
+pub struct Reference<S: Stage> {
+    pub definition: S::ReferenceDefinition,
+    pub ty: S::Type,
 
     pub identifier: Identifier,
 }
 
-impl HirReference<Lowered> {
-    fn from_ast(ast: Identifier, scope: &ScopeStack) -> HirReference<Lowered> {
-        HirReference {
+impl Reference<Lowered> {
+    fn from_ast(ast: Identifier, scope: &ScopeStack) -> Reference<Lowered> {
+        Reference {
             definition: scope.get_reference(ast.value),
             ty: (),
             identifier: ast,
@@ -121,21 +121,21 @@ impl HirReference<Lowered> {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirFunctionCallExpr<P: HirStage> {
-    pub callee: HirExpr<P>,
-    pub args: Vec<HirExpr<P>>,
-    pub ty: P::Type,
+pub struct FunctionCallExpr<S: Stage> {
+    pub callee: Expr<S>,
+    pub args: Vec<Expr<S>>,
+    pub ty: S::Type,
 
     pub span: Span,
 }
-impl HirFunctionCallExpr<Lowered> {
-    fn from_ast(ast: parse::FunctionCallExpr, scope: &ScopeStack) -> HirFunctionCallExpr<Lowered> {
-        HirFunctionCallExpr {
-            callee: HirExpr::from_ast(ast.callee, scope),
+impl FunctionCallExpr<Lowered> {
+    fn from_ast(ast: parse::FunctionCallExpr, scope: &ScopeStack) -> FunctionCallExpr<Lowered> {
+        FunctionCallExpr {
+            callee: Expr::from_ast(ast.callee, scope),
             args: ast
                 .args
                 .into_iter()
-                .map(|arg| HirExpr::from_ast(arg, scope))
+                .map(|arg| Expr::from_ast(arg, scope))
                 .collect(),
             ty: (),
             span: ast.span,
@@ -144,67 +144,67 @@ impl HirFunctionCallExpr<Lowered> {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum HirExpr<P: HirStage> {
-    UnitLit(HirUnitLitExpr),
-    IntLit(HirIntLitExpr),
-    Reference(HirReference<P>),
-    FunctionCall(Box<HirFunctionCallExpr<P>>),
+pub enum Expr<S: Stage> {
+    UnitLit(UnitLitExpr),
+    IntLit(IntLitExpr),
+    Reference(Reference<S>),
+    FunctionCall(Box<FunctionCallExpr<S>>),
 }
 
-impl<P> HirExpr<P>
+impl<S> Expr<S>
 where
-    P: HirStage,
+    S: Stage,
 {
     pub fn span(&self) -> Span {
         match self {
-            HirExpr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
-            HirExpr::IntLit(int_lit_expr) => int_lit_expr.span,
-            HirExpr::Reference(reference) => reference.identifier.span,
-            HirExpr::FunctionCall(function_call_expr) => function_call_expr.span,
+            Expr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
+            Expr::IntLit(int_lit_expr) => int_lit_expr.span,
+            Expr::Reference(reference) => reference.identifier.span,
+            Expr::FunctionCall(function_call_expr) => function_call_expr.span,
         }
     }
 }
 
-impl HirExpr<Typed> {
+impl Expr<Typed> {
     pub fn ty(&self) -> Ty {
         match self {
-            HirExpr::UnitLit(_) => Ty::Unit,
-            HirExpr::IntLit(_) => Ty::Int,
-            HirExpr::Reference(hir_reference) => hir_reference.ty.clone(),
-            HirExpr::FunctionCall(hir_function_call_expr) => hir_function_call_expr.ty.clone(),
+            Expr::UnitLit(_) => Ty::Unit,
+            Expr::IntLit(_) => Ty::Int,
+            Expr::Reference(hir_reference) => hir_reference.ty.clone(),
+            Expr::FunctionCall(hir_function_call_expr) => hir_function_call_expr.ty.clone(),
         }
     }
 }
 
-impl HirExpr<Lowered> {
-    fn from_ast(ast: parse::Expr, scope: &ScopeStack) -> HirExpr<Lowered> {
+impl Expr<Lowered> {
+    fn from_ast(ast: parse::Expr, scope: &ScopeStack) -> Expr<Lowered> {
         match ast {
             parse::Expr::UnitLit(unit_lit_expr) => {
-                HirExpr::UnitLit(HirUnitLitExpr::from_ast(unit_lit_expr, scope))
+                Expr::UnitLit(UnitLitExpr::from_ast(unit_lit_expr, scope))
             }
             parse::Expr::IntLit(int_lit_expr) => {
-                HirExpr::IntLit(HirIntLitExpr::from_ast(int_lit_expr, scope))
+                Expr::IntLit(IntLitExpr::from_ast(int_lit_expr, scope))
             }
             parse::Expr::Identifier(identifier) => {
-                HirExpr::Reference(HirReference::from_ast(identifier, scope))
+                Expr::Reference(Reference::from_ast(identifier, scope))
             }
-            parse::Expr::FunctionCall(function_call_expr) => HirExpr::FunctionCall(Box::new(
-                HirFunctionCallExpr::from_ast(*function_call_expr, scope),
+            parse::Expr::FunctionCall(function_call_expr) => Expr::FunctionCall(Box::new(
+                FunctionCallExpr::from_ast(*function_call_expr, scope),
             )),
         }
     }
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirBlock<P: HirStage> {
-    pub last_expr: HirExpr<P>,
+pub struct Block<S: Stage> {
+    pub last_expr: Expr<S>,
 
     pub span: Span,
 }
-impl HirBlock<Lowered> {
-    fn from_ast(ast: parse::Block, scope: &ScopeStack) -> HirBlock<Lowered> {
-        HirBlock {
-            last_expr: HirExpr::from_ast(ast.last_expr, scope),
+impl Block<Lowered> {
+    fn from_ast(ast: parse::Block, scope: &ScopeStack) -> Block<Lowered> {
+        Block {
+            last_expr: Expr::from_ast(ast.last_expr, scope),
             span: ast.span,
         }
     }
@@ -216,7 +216,7 @@ pub struct HirType {
     /// with the rest of the type checking errors
     ///
     /// A type without a definition means we couldn't locate the type an identifier was referring to
-    pub definition: Option<Arc<HirTypeDefinition>>,
+    pub definition: Option<Arc<TypeDefinition>>,
 
     /// The span of the literal or identifier or expression with that particular type
     pub span: Span,
@@ -226,7 +226,7 @@ pub struct HirType {
 
 /// This represents the original location where the type was defined
 #[derive(Debug, PartialEq)]
-pub struct HirTypeDefinition {
+pub struct TypeDefinition {
     pub value: Ty,
 
     pub span: Span,
@@ -236,7 +236,7 @@ impl HirType {
     fn from_ast(ast: parse::Type, scope: &ScopeStack) -> Self {
         match ast {
             parse::Type::Unit(span) => HirType {
-                definition: Some(Arc::new(HirTypeDefinition {
+                definition: Some(Arc::new(TypeDefinition {
                     value: Ty::Unit,
                     // unit type is builtin
                     span: Span::builtin(),
@@ -258,23 +258,23 @@ impl HirType {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirFunction<P: HirStage> {
+pub struct Function<S: Stage> {
     pub name: Identifier,
     pub return_type: HirType,
-    pub body: HirBlock<P>,
+    pub body: Block<S>,
 
     pub span: Span,
     /// Only used for error reporting, not required for HIR processing
     pub has_default_return_type: bool,
 }
 
-impl HirFunction<Lowered> {
-    fn from_ast(ast: parse::Function, scope: &ScopeStack) -> HirFunction<Lowered> {
+impl Function<Lowered> {
+    fn from_ast(ast: parse::Function, scope: &ScopeStack) -> Function<Lowered> {
         let (return_type, has_default_return_type) = match ast.return_type {
             Some(ty) => (HirType::from_ast(ty, scope), false),
             None => (
                 HirType {
-                    definition: Some(Arc::new(HirTypeDefinition {
+                    definition: Some(Arc::new(TypeDefinition {
                         value: Ty::Unit,
                         // unit type is builtin
                         span: Span::builtin(),
@@ -290,7 +290,7 @@ impl HirFunction<Lowered> {
             name: ast.name,
             return_type,
             has_default_return_type,
-            body: HirBlock::from_ast(ast.body, scope),
+            body: Block::from_ast(ast.body, scope),
             span: ast.span,
         }
     }
@@ -298,8 +298,8 @@ impl HirFunction<Lowered> {
 
 /// This is the High-level Intermediate Representation of a Birdsong program
 #[derive(Debug, PartialEq)]
-pub struct Hir<P: HirStage> {
-    pub functions: Vec<HirFunction<P>>,
+pub struct Hir<S: Stage> {
+    pub functions: Vec<Function<S>>,
 
     pub span: Span,
 }
@@ -311,7 +311,7 @@ impl Hir<Lowered> {
                 .functions
                 .into_iter()
                 .map(|function| {
-                    let function = HirFunction::from_ast(function, scope);
+                    let function = Function::from_ast(function, scope);
 
                     scope.push_reference(
                         function.name.value,
@@ -320,7 +320,7 @@ impl Hir<Lowered> {
                             .definition
                             .as_ref()
                             .map(|definition| {
-                                HirReferenceDefinition::FunctionDefinition(Arc::clone(definition))
+                                ReferenceDefinition::FunctionDefinition(Arc::clone(definition))
                             })
                             .expect("TODO"),
                     );

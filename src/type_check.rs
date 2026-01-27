@@ -5,8 +5,7 @@ use lasso::ThreadedRodeo;
 
 use crate::{
     hir::{
-        HirBlock, HirExpr, HirFunction, HirFunctionCallExpr, HirReference, HirReferenceDefinition,
-        Lowered, Typed,
+        Block, Expr, Function, FunctionCallExpr, Lowered, Reference, ReferenceDefinition, Typed,
     },
     span::Span,
     ty::{FuncSignature, Ty},
@@ -49,7 +48,7 @@ pub enum TypeError {
         found: (Ty, Span),
     },
     UnknownFunction {
-        unknown: HirReference<Lowered>,
+        unknown: Reference<Lowered>,
         span: Span,
     },
     ArgumentTypeMismatch {
@@ -148,19 +147,19 @@ impl<'a> fmt::Display for TypeErrorDisplay<'a> {
 /// 2. Typecheck it itself
 /// 3. Return the final type that we inferred it to be
 fn type_check_expr(
-    expr: HirExpr<Lowered>,
+    expr: Expr<Lowered>,
     errors: &ConcurrentVec<TypeError>,
-) -> Result<HirExpr<Typed>, ()> {
+) -> Result<Expr<Typed>, ()> {
     match expr {
-        HirExpr::UnitLit(unit_lit_expr) => Ok(HirExpr::UnitLit(unit_lit_expr)),
-        HirExpr::IntLit(int_lit_expr) => Ok(HirExpr::IntLit(int_lit_expr)),
-        HirExpr::Reference(_) => todo!(),
-        HirExpr::FunctionCall(function_call_expr) => {
+        Expr::UnitLit(unit_lit_expr) => Ok(Expr::UnitLit(unit_lit_expr)),
+        Expr::IntLit(int_lit_expr) => Ok(Expr::IntLit(int_lit_expr)),
+        Expr::Reference(_) => todo!(),
+        Expr::FunctionCall(function_call_expr) => {
             let callee_span = function_call_expr.callee.span();
 
             let callee = match function_call_expr.callee {
-                HirExpr::UnitLit(_) | HirExpr::IntLit(_) => todo!(),
-                HirExpr::Reference(reference) => {
+                Expr::UnitLit(_) | Expr::IntLit(_) => todo!(),
+                Expr::Reference(reference) => {
                     let Some(definition) = reference.definition else {
                         errors.push(TypeError::UnknownFunction {
                             unknown: reference.clone(),
@@ -170,18 +169,18 @@ fn type_check_expr(
                     };
 
                     let ty = match &*definition {
-                        HirReferenceDefinition::FunctionDefinition(hir_type_definition) => {
+                        ReferenceDefinition::FunctionDefinition(hir_type_definition) => {
                             hir_type_definition.value.clone()
                         }
                     };
 
-                    HirExpr::Reference(HirReference {
+                    Expr::Reference(Reference {
                         definition,
                         ty,
                         identifier: reference.identifier,
                     })
                 }
-                expr @ HirExpr::FunctionCall(_) => type_check_expr(expr, errors)?,
+                expr @ Expr::FunctionCall(_) => type_check_expr(expr, errors)?,
             };
 
             let mut args_types = function_call_expr
@@ -234,7 +233,7 @@ fn type_check_expr(
                 return Err(());
             }
 
-            Ok(HirExpr::FunctionCall(Box::new(HirFunctionCallExpr {
+            Ok(Expr::FunctionCall(Box::new(FunctionCallExpr {
                 callee,
                 args,
                 ty: remainder,
@@ -248,8 +247,8 @@ fn type_check_expr(
 /// 1. Make sure the type returned from last expression matches the return type in signature
 /// 2. Type check all subexpressions inside the function
 pub fn type_check_function(
-    function: HirFunction<Lowered>,
-) -> Result<HirFunction<Typed>, Box<ConcurrentVec<TypeError>>> {
+    function: Function<Lowered>,
+) -> Result<Function<Typed>, Box<ConcurrentVec<TypeError>>> {
     let errors = Box::new(ConcurrentVec::new());
 
     let last_expr = type_check_expr(function.body.last_expr, &errors);
@@ -281,10 +280,10 @@ pub fn type_check_function(
         return Err(errors);
     }
 
-    Ok(HirFunction {
+    Ok(Function {
         name: function.name,
         return_type: function.return_type,
-        body: HirBlock {
+        body: Block {
             last_expr,
             span: function.body.span,
         },

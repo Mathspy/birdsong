@@ -6,7 +6,7 @@ use papaya::HashMap;
 
 use crate::{
     Scope,
-    hir::{self, HirTypeDefinition},
+    hir::{self, TypeDefinition},
     span::Span,
     ty::{FuncSignature, Ty},
 };
@@ -26,7 +26,7 @@ impl hir::ScopeStack {
             stack: vec![hir::Scope {
                 types: HashMap::from([(
                     interner.get_or_intern("int"),
-                    Arc::new(hir::HirTypeDefinition {
+                    Arc::new(hir::TypeDefinition {
                         value: Ty::Int,
                         // int type is builtin
                         span: Span::builtin(),
@@ -34,8 +34,8 @@ impl hir::ScopeStack {
                 )]),
                 references: HashMap::from([(
                     interner.get_or_intern("add"),
-                    Arc::new(hir::HirReferenceDefinition::FunctionDefinition(Arc::new(
-                        HirTypeDefinition {
+                    Arc::new(hir::ReferenceDefinition::FunctionDefinition(Arc::new(
+                        TypeDefinition {
                             value: Ty::Fn(FuncSignature {
                                 arg: Box::new(Ty::Int),
                                 return_type: Box::new(Ty::Fn(FuncSignature {
