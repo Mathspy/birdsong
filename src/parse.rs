@@ -52,16 +52,32 @@ pub enum Type {
     Unit(Span),
     Ident(Identifier),
 }
+impl Type {
+    fn span(&self) -> Span {
+        match self {
+            Type::Unit(span) => *span,
+            Type::Ident(identifier) => identifier.span,
+        }
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct FunctionSignature {
     pub args: FunctionArguments,
     pub return_type: Option<Type>,
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct FunctionArgument {
+    pub ident: Identifier,
+    pub ty: Type,
+    pub span: Span,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct FunctionArguments {
-    // TODO: This is missing the actual arguments lol
+    pub items: Vec<FunctionArgument>,
     pub span: Span,
 }
 
@@ -86,6 +102,7 @@ pub enum AstNode {
     // Identifier,
     Expression,
     Type,
+    ParameterName,
 }
 
 impl AstNode {
@@ -94,6 +111,7 @@ impl AstNode {
             // AstType::Identifier => "identifier",
             AstNode::Expression => "expression",
             AstNode::Type => "type",
+            AstNode::ParameterName => "parameter name",
         }
     }
 }
@@ -311,6 +329,41 @@ impl Parser {
         }
     }
 
+    fn parse_list<F, T>(&mut self, parser: F) -> Result<(Vec<T>, usize), ParseError>
+    where
+        F: Fn(&mut Parser) -> Result<T, ParseError>,
+    {
+        let mut ret = Vec::new();
+
+        let end = loop {
+            if let (Token::ParenClose, Span { end, .. }) = self.peek() {
+                self.skip(1);
+
+                break end;
+            }
+
+            let item = parser(self)?;
+            ret.push(item);
+
+            match self.next() {
+                (Token::Comma, _) => {
+                    continue;
+                }
+                (Token::ParenClose, Span { end, .. }) => {
+                    break end;
+                }
+                (other, span) => {
+                    return Err(ParseError::unexpected_token(
+                        (other, span),
+                        &[Token::Comma, Token::ParenClose],
+                    ));
+                }
+            }
+        };
+
+        Ok((ret, end))
+    }
+
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
         match self.next() {
             (Token::Int(int), span) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
@@ -335,33 +388,7 @@ impl Parser {
                     };
                     self.skip(1);
 
-                    let mut args = Vec::new();
-
-                    let end = loop {
-                        if let (Token::ParenClose, Span { end, .. }) = self.peek() {
-                            self.skip(1);
-
-                            break end;
-                        }
-
-                        let arg = self.parse_expr()?;
-                        args.push(arg);
-
-                        match self.next() {
-                            (Token::Comma, _) => {
-                                continue;
-                            }
-                            (Token::ParenClose, Span { end, .. }) => {
-                                break end;
-                            }
-                            (other, span) => {
-                                return Err(ParseError::unexpected_token(
-                                    (other, span),
-                                    &[Token::Comma, Token::ParenClose],
-                                ));
-                            }
-                        }
-                    };
+                    let (args, end) = self.parse_list(Self::parse_expr)?;
 
                     expr = Expr::FunctionCall(Box::new(FunctionCallExpr {
                         callee: expr,
@@ -379,6 +406,24 @@ impl Parser {
                 Ok(expr)
             }
             (other, span) => Err(ParseError::expected_ast((other, span), AstNode::Expression)),
+        }
+    }
+
+    fn parse_type(&mut self) -> Result<Type, ParseError> {
+        match self.peek_n::<2>() {
+            [(Token::Ident(_), _), _] => self
+                .eat_identifier()
+                .map(|(value, span)| Type::Ident(Identifier { value, span }))
+                .map_err(ParseError::from),
+            [
+                (Token::ParenOpen, Span { start, .. }),
+                (Token::ParenClose, Span { end, .. }),
+            ] => {
+                self.skip(2);
+
+                Ok(Type::Unit(Span::new(start, end)))
+            }
+            [(token, span), _] => Err(ParseError::expected_ast((token, span), AstNode::Type)),
         }
     }
 
@@ -401,29 +446,36 @@ impl Parser {
                 start: args_start, ..
             },
         ) = self.eat_token_match_type(Token::ParenOpen)?;
-        let (_, Span { end: args_end, .. }) = self.eat_token_match_type(Token::ParenClose)?;
+
+        let (args, args_end) = self.parse_list(|parser| {
+            let (ident, ident_span) = match parser.next() {
+                (Token::Ident(ident), span) => (ident, span),
+                (found, span) => {
+                    return Err(ParseError::expected_ast(
+                        (found, span),
+                        AstNode::ParameterName,
+                    ));
+                }
+            };
+
+            let _ = parser.eat_token_match_type(Token::Colon)?;
+            let ty = parser.parse_type()?;
+
+            Ok(FunctionArgument {
+                span: Span::new(ident_span.start, ty.span().end),
+                ident: Identifier {
+                    value: ident,
+                    span: ident_span,
+                },
+                ty,
+            })
+        })?;
 
         let return_type = match self.peek() {
             (Token::Arrow, _) => {
                 let _ = self.eat_token_match_type(Token::Arrow)?;
 
-                match self.peek_n::<2>() {
-                    [(Token::Ident(_), _), _] => {
-                        self.eat_identifier()
-                            .map(|(value, span)| Some(Type::Ident(Identifier { value, span })))
-                    }?,
-                    [
-                        (Token::ParenOpen, Span { start, .. }),
-                        (Token::ParenClose, Span { end, .. }),
-                    ] => {
-                        self.skip(2);
-
-                        Some(Type::Unit(Span::new(start, end)))
-                    }
-                    [(token, span), _] => {
-                        return Err(ParseError::expected_ast((token, span), AstNode::Type));
-                    }
-                }
+                Some(self.parse_type()?)
             }
             (Token::BraceOpen, _) => None,
             (token, span) => {
@@ -435,7 +487,16 @@ impl Parser {
         };
 
         Ok(FunctionSignature {
+            span: Span::new(
+                args_start,
+                match &return_type {
+                    Some(return_type) => return_type.span().end,
+                    None => args_end,
+                },
+            ),
+
             args: FunctionArguments {
+                items: args,
                 span: Span::new(args_start, args_end),
             },
             return_type,
@@ -544,12 +605,14 @@ mod tests {
                     },
                     signature: FunctionSignature {
                         args: FunctionArguments {
+                            items: Vec::new(),
                             span: Span::new(7, 9)
                         },
                         return_type: Some(Type::Ident(Identifier {
                             value: interner.get("int").unwrap(),
                             span: Span::new(13, 16)
                         })),
+                        span: Span::new(7, 16),
                     },
                     body: Block {
                         last_expr: Expr::FunctionCall(Box::new(FunctionCallExpr {
