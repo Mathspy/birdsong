@@ -1,4 +1,6 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
+
+use papaya::HashMap;
 
 use crate::{
     lex::InternedString,
@@ -18,19 +20,30 @@ pub struct ScopeStack {
 
 impl ScopeStack {
     fn get_type(&self, identifier: InternedString) -> Option<Arc<HirTypeDefinition>> {
-        self.stack
-            .iter()
-            .rev()
-            .find_map(|scope| scope.types.get(&identifier))
-            .map(Arc::clone)
+        self.stack.iter().rev().find_map(|scope| {
+            scope
+                .types
+                .get(&identifier, &scope.types.guard())
+                .map(Arc::clone)
+        })
     }
 
     pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<HirReferenceDefinition>> {
+        self.stack.iter().rev().find_map(|scope| {
+            scope
+                .references
+                .get(&identifier, &scope.references.guard())
+                .map(Arc::clone)
+        })
+    }
+
+    pub fn push_reference(&self, identifier: InternedString, definition: HirReferenceDefinition) {
         self.stack
-            .iter()
-            .rev()
-            .find_map(|scope| scope.references.get(&identifier))
-            .map(Arc::clone)
+            .last()
+            .expect("TODO")
+            .references
+            .pin()
+            .insert(identifier, Arc::new(definition));
     }
 }
 
@@ -297,7 +310,23 @@ impl Hir<Lowered> {
             functions: ast
                 .functions
                 .into_iter()
-                .map(|function| HirFunction::from_ast(function, scope))
+                .map(|function| {
+                    let function = HirFunction::from_ast(function, scope);
+
+                    scope.push_reference(
+                        function.name.value,
+                        function
+                            .return_type
+                            .definition
+                            .as_ref()
+                            .map(|definition| {
+                                HirReferenceDefinition::FunctionDefinition(Arc::clone(definition))
+                            })
+                            .expect("TODO"),
+                    );
+
+                    function
+                })
                 .collect(),
             span: ast.span,
         }

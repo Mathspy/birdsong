@@ -1,7 +1,8 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
+use papaya::HashMap;
 
 use crate::{
     Scope,

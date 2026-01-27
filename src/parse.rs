@@ -254,7 +254,7 @@ impl Parser {
     }
 
     fn end_of_output(&self) -> bool {
-        self.position == (self.tokens.len() - 1)
+        self.position >= (self.tokens.len() - 1)
     }
 
     fn eat_token_match_type(&mut self, token_type: Token) -> EatResult<(Token, Span)> {
@@ -439,25 +439,29 @@ impl Parser {
     }
 
     pub fn parse_program(mut self) -> Result<Ast, Vec<ParseError>> {
-        let function = match self.parse_function() {
-            Ok(function) => function,
-            Err(first_error) => {
-                let mut errors = vec![first_error];
-                while !self.end_of_output() {
+        let mut parse_state = Ok(Vec::new());
+
+        while !self.end_of_output() {
+            match &mut parse_state {
+                Ok(functions) => match self.parse_function() {
+                    Ok(function) => functions.push(function),
+                    Err(error) => {
+                        parse_state = Err(vec![error]);
+                    }
+                },
+                Err(errors) => {
                     let Err(error) = self.resume_from_error() else {
                         break;
                     };
 
                     errors.push(error);
                 }
+            };
+        }
 
-                return Err(errors);
-            }
-        };
-
-        Ok(Ast {
-            span: function.span,
-            functions: vec![function],
+        parse_state.map(|functions| Ast {
+            span: Span::new(0, self.tokens.last().expect("program isn't empty").1.end),
+            functions,
         })
     }
 }

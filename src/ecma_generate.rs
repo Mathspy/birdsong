@@ -52,6 +52,13 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
 
                 let expression = generate_ecma_from_expr(&function_call_expr.callee, scope);
 
+                if function_call_expr.args.is_empty() {
+                    return EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
+                        callee: expression,
+                        arguments: vec![],
+                    }));
+                }
+
                 function_call_expr
                     .args
                     .iter()
@@ -66,10 +73,11 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
         }
     }
 
-    fn generate_ecma_builtin_function(func: &str) -> EcmaStatement {
+    fn generate_ecma_builtin_function(func: &str) -> Option<EcmaStatement> {
         match func {
-            "add" => EcmaStatement::RawStatement("const add=(a)=>(b)=>a+b;"),
-            _ => todo!(),
+            "add" => Some(EcmaStatement::RawStatement("const add=(a)=>(b)=>a+b;")),
+            // Not builtin
+            _ => None,
         }
     }
 
@@ -83,7 +91,7 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
     body.extend(
         env.visted_builtin_functions
             .iter()
-            .map(|(_, func)| generate_ecma_builtin_function(func)),
+            .filter_map(|(_, func)| generate_ecma_builtin_function(func)),
     );
     body.extend(functions);
 
