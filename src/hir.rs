@@ -270,7 +270,7 @@ pub struct Function<S: Stage> {
 
 impl Function<Lowered> {
     fn from_ast(ast: parse::Function, scope: &ScopeStack) -> Function<Lowered> {
-        let (return_type, has_default_return_type) = match ast.return_type {
+        let (return_type, has_default_return_type) = match ast.signature.return_type {
             Some(ty) => (HirType::from_ast(ty, scope), false),
             None => (
                 HirType {
@@ -279,7 +279,7 @@ impl Function<Lowered> {
                         // unit type is builtin
                         span: Span::builtin(),
                     })),
-                    span: Span::new(ast.args.end, ast.args.end + 1),
+                    span: Span::new(ast.signature.args.span.end, ast.signature.args.span.end + 1),
                     identifier_name: None,
                 },
                 true,

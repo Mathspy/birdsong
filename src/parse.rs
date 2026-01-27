@@ -54,11 +54,21 @@ pub enum Type {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct FunctionSignature {
+    pub args: FunctionArguments,
+    pub return_type: Option<Type>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct FunctionArguments {
+    // TODO: This is missing the actual arguments lol
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Function {
     pub name: Identifier,
-    // TODO: This will need to be replaced later with something real
-    pub args: Span,
-    pub return_type: Option<Type>,
+    pub signature: FunctionSignature,
     pub body: Block,
 
     pub span: Span,
@@ -382,9 +392,8 @@ impl Parser {
         })
     }
 
-    fn parse_function(&mut self) -> Result<Function, ParseError> {
-        let (_, Span { start, .. }) = self.eat_token_match_type(Token::Fn)?;
-        let (name, name_span) = self.eat_identifier()?;
+    /// Parses: (a: int, b: int) -> int
+    fn parse_function_signature(&mut self) -> Result<FunctionSignature, ParseError> {
         let (
             _,
             Span {
@@ -424,6 +433,18 @@ impl Parser {
             }
         };
 
+        Ok(FunctionSignature {
+            args: FunctionArguments {
+                span: Span::new(args_start, args_end),
+            },
+            return_type,
+        })
+    }
+
+    fn parse_function(&mut self) -> Result<Function, ParseError> {
+        let (_, Span { start, .. }) = self.eat_token_match_type(Token::Fn)?;
+        let (name, name_span) = self.eat_identifier()?;
+        let signature = self.parse_function_signature()?;
         let body = self.parse_block()?;
 
         Ok(Function {
@@ -431,8 +452,7 @@ impl Parser {
                 value: name,
                 span: name_span,
             },
-            args: Span::new(args_start, args_end),
-            return_type,
+            signature,
             span: Span::new(start, body.span.end),
             body,
         })
@@ -475,7 +495,8 @@ mod tests {
     use crate::{
         lex::Token,
         parse::{
-            Ast, Block, Expr, Function, FunctionCallExpr, Identifier, IntLitExpr, Parser, Type,
+            Ast, Block, Expr, Function, FunctionArguments, FunctionCallExpr, FunctionSignature,
+            Identifier, IntLitExpr, Parser, Type,
         },
         span::Span,
     };
@@ -520,11 +541,15 @@ mod tests {
                         value: interner.get("test").unwrap(),
                         span: Span::new(3, 7),
                     },
-                    args: Span::new(7, 9),
-                    return_type: Some(Type::Ident(Identifier {
-                        value: interner.get("int").unwrap(),
-                        span: Span::new(13, 16)
-                    })),
+                    signature: FunctionSignature {
+                        args: FunctionArguments {
+                            span: Span::new(7, 9)
+                        },
+                        return_type: Some(Type::Ident(Identifier {
+                            value: interner.get("int").unwrap(),
+                            span: Span::new(13, 16)
+                        })),
+                    },
                     body: Block {
                         last_expr: Expr::FunctionCall(Box::new(FunctionCallExpr {
                             callee: Expr::Identifier(Identifier {
