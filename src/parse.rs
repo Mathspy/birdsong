@@ -330,9 +330,10 @@ impl Parser {
                     // If the first token isn't `(` then the expression is done and we can return
                     //
                     // In the case that there was no `(` then the "callee" is just an identifier expression
-                    if self.eat_token_match_type(Token::ParenOpen).is_err() {
+                    let (Token::ParenOpen, _) = self.peek() else {
                         return Ok(expr);
-                    }
+                    };
+                    self.skip(1);
 
                     let mut args = Vec::new();
 
