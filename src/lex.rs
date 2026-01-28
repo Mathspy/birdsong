@@ -18,6 +18,9 @@ pub enum Token {
     #[token("effect")]
     Effect,
 
+    #[token("eff")]
+    Eff,
+
     #[token("->")]
     Arrow,
 
@@ -63,7 +66,8 @@ impl fmt::Display for Token {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Token::Fn => f.write_str("`fn`"),
-            Token::Effect => f.write_str("effect"),
+            Token::Effect => f.write_str("`effect`"),
+            Token::Eff => f.write_str("`eff`"),
             Token::Arrow => f.write_str("`->`"),
             Token::BraceOpen => f.write_str("`{`"),
             Token::BraceClose => f.write_str("`}`"),

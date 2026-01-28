@@ -41,7 +41,13 @@ pub enum Expr {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum Stmt {
+    ExprStmt(Expr),
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Block {
+    pub stmts: Vec<Stmt>,
     pub last_expr: Expr,
 
     pub span: Span,
@@ -62,9 +68,16 @@ impl Type {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum Effect {
+    Total(Span),
+    Ident(Identifier),
+}
+
+#[derive(Debug, PartialEq)]
 pub struct FunctionSignature {
     pub args: FunctionArguments,
     pub return_type: Option<Type>,
+    pub effect: Option<Effect>,
     pub span: Span,
 }
 
@@ -99,7 +112,7 @@ pub struct EffectOperation {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Effect {
+pub struct EffectDefinition {
     pub name: Identifier,
     pub operation: EffectOperation,
 
@@ -109,7 +122,7 @@ pub struct Effect {
 #[derive(Debug, PartialEq)]
 pub struct Ast {
     pub functions: Vec<Function>,
-    pub effects: Vec<Effect>,
+    pub effects: Vec<EffectDefinition>,
 
     pub span: Span,
 }
@@ -414,7 +427,7 @@ impl Parser {
                     }));
 
                     match self.peek() {
-                        (Token::BraceClose, _) => break,
+                        (Token::BraceClose, _) | (Token::Semi, _) => break,
                         (Token::ParenOpen, _) => continue,
                         _ => todo!("i don't know lol"),
                     }
@@ -446,10 +459,24 @@ impl Parser {
 
     fn parse_block(&mut self) -> Result<Block, ParseError> {
         let (_, Span { start, .. }) = self.eat_token_match_type(Token::BraceOpen)?;
-        let last_expr = self.parse_expr()?;
+
+        let mut stmts = Vec::new();
+        let last_expr = loop {
+            let expr = self.parse_expr()?;
+
+            if let (Token::Semi, _) = self.peek() {
+                self.skip(1);
+                stmts.push(Stmt::ExprStmt(expr));
+                continue;
+            }
+
+            break expr;
+        };
+
         let (_, Span { end, .. }) = self.eat_token_match_type(Token::BraceClose)?;
 
         Ok(Block {
+            stmts,
             last_expr,
             span: Span::new(start, end),
         })
@@ -488,13 +515,25 @@ impl Parser {
             })
         })?;
 
-        let return_type = match self.peek() {
+        let (return_type, effect) = match self.peek() {
             (Token::Arrow, _) => {
-                let _ = self.eat_token_match_type(Token::Arrow)?;
+                self.skip(1);
 
-                Some(self.parse_type()?)
+                let return_type = self.parse_type()?;
+
+                if let (Token::Eff, _) = self.peek() {
+                    self.skip(1);
+                    let (ident, span) = self.eat_identifier()?;
+
+                    (
+                        Some(return_type),
+                        Some(Effect::Ident(Identifier { value: ident, span })),
+                    )
+                } else {
+                    (Some(return_type), None)
+                }
             }
-            (Token::BraceOpen, _) => None,
+            (Token::BraceOpen, _) => (None, None),
             (token, span) => {
                 return Err(ParseError::unexpected_token(
                     (token, span),
@@ -517,6 +556,7 @@ impl Parser {
                 span: Span::new(args_start, args_end),
             },
             return_type,
+            effect,
         })
     }
 
@@ -537,7 +577,7 @@ impl Parser {
         })
     }
 
-    pub fn parse_effect_definition(&mut self) -> Result<Effect, ParseError> {
+    pub fn parse_effect_definition(&mut self) -> Result<EffectDefinition, ParseError> {
         let (_, Span { start, .. }) = self.eat_token_match_type(Token::Effect)?;
         let (name, name_span) = self.eat_identifier()?;
         let _ = self.eat_token_match_type(Token::BraceOpen)?;
@@ -558,7 +598,7 @@ impl Parser {
         ) = self.eat_token_match_type(Token::Semi)?;
         let (_, Span { end, .. }) = self.eat_token_match_type(Token::BraceClose)?;
 
-        Ok(Effect {
+        Ok(EffectDefinition {
             name: Identifier {
                 value: name,
                 span: name_span,
@@ -579,7 +619,7 @@ impl Parser {
     pub fn parse_program(mut self) -> Result<Ast, Vec<ParseError>> {
         struct Partial {
             functions: Vec<Function>,
-            effects: Vec<Effect>,
+            effects: Vec<EffectDefinition>,
         }
 
         let mut parse_state = Ok(Partial {
@@ -691,9 +731,11 @@ mod tests {
                             value: interner.get("int").unwrap(),
                             span: Span::new(13, 16)
                         })),
+                        effect: None,
                         span: Span::new(7, 16),
                     },
                     body: Block {
+                        stmts: Vec::new(),
                         last_expr: Expr::FunctionCall(Box::new(FunctionCallExpr {
                             callee: Expr::Identifier(Identifier {
                                 value: interner.get("add").unwrap(),
