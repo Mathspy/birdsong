@@ -169,13 +169,13 @@ fn type_check_expr(
     match expr {
         Expr::UnitLit(unit_lit_expr) => Ok(Expr::UnitLit(unit_lit_expr)),
         Expr::IntLit(int_lit_expr) => Ok(Expr::IntLit(int_lit_expr)),
-        Expr::Reference(reference) => match reference.definition {
-            Some(definition) => {
-                let type_definition = definition.as_type_definition()?;
+        Expr::Reference(reference) => match reference.info {
+            Some(info) => {
+                let type_info = info.as_type_info()?;
 
                 Ok(Expr::Reference(Reference {
-                    ty: type_definition.value.clone(),
-                    definition,
+                    ty: type_info.value.clone(),
+                    info,
                     identifier: reference.identifier,
                 }))
             }
@@ -185,17 +185,17 @@ fn type_check_expr(
             let callee = match function_call_expr.callee {
                 Expr::UnitLit(_) | Expr::IntLit(_) => todo!(),
                 Expr::Reference(reference) => {
-                    let Some(definition) = reference.definition else {
+                    let Some(info) = reference.info else {
                         errors.push(TypeError::UnknownFunction {
                             unknown: reference.clone(),
                         });
                         return Err(());
                     };
 
-                    let ty = definition.as_type_definition()?.value.clone();
+                    let ty = info.as_type_info()?.value.clone();
 
                     Expr::Reference(Reference {
-                        definition,
+                        info,
                         ty,
                         identifier: reference.identifier,
                     })
@@ -275,11 +275,11 @@ fn type_check_function_signature(
         .args
         .items
         .into_iter()
-        .filter_map(|arg| match arg.ty.definition {
-            Some(definition) => Some(FunctionArgument::<Typed> {
+        .filter_map(|arg| match arg.ty.info {
+            Some(info) => Some(FunctionArgument::<Typed> {
                 identifier: arg.identifier,
                 ty: HirType {
-                    definition,
+                    info,
                     span: arg.ty.span,
                     identifier_or_builtin: arg.ty.identifier_or_builtin,
                 },
@@ -294,7 +294,7 @@ fn type_check_function_signature(
         })
         .collect::<Vec<_>>();
 
-    let return_type = match signature.return_type.definition {
+    let return_type = match signature.return_type.info {
         Some(return_type) => return_type,
         None => {
             errors.push(TypeError::UnknownType {
@@ -314,7 +314,7 @@ fn type_check_function_signature(
             span: signature.args.span,
         },
         return_type: HirType {
-            definition: return_type,
+            info: return_type,
             span: signature.return_type.span,
             identifier_or_builtin: signature.return_type.identifier_or_builtin,
         },
@@ -339,7 +339,7 @@ pub fn type_check_function(
 
     let last_expr = type_check_expr(function.body.last_expr, &errors);
 
-    let return_type = &signature.return_type.definition.value;
+    let return_type = &signature.return_type.info.value;
 
     let Ok(last_expr) = last_expr else {
         return Err(errors);

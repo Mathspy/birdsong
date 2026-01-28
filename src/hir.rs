@@ -11,8 +11,8 @@ use crate::{
 
 #[derive(Debug, Default)]
 pub struct Scope {
-    pub types: HashMap<InternedString, Arc<TypeDefinition>>,
-    pub references: HashMap<InternedString, Arc<ReferenceDefinition>>,
+    pub types: HashMap<InternedString, Arc<TypeInfo>>,
+    pub references: HashMap<InternedString, Arc<ReferenceInfo>>,
 }
 
 #[derive(Debug)]
@@ -68,7 +68,7 @@ impl ScopeStack {
         }
     }
 
-    fn get_type(&self, identifier: InternedString) -> Option<Arc<TypeDefinition>> {
+    fn get_type(&self, identifier: InternedString) -> Option<Arc<TypeInfo>> {
         self.iter().find_map(|scope| {
             scope
                 .types
@@ -77,7 +77,7 @@ impl ScopeStack {
         })
     }
 
-    pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<ReferenceDefinition>> {
+    pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<ReferenceInfo>> {
         self.iter().find_map(|scope| {
             scope
                 .references
@@ -86,12 +86,12 @@ impl ScopeStack {
         })
     }
 
-    pub fn push_reference(&self, identifier: InternedString, definition: ReferenceDefinition) {
+    pub fn push_reference(&self, identifier: InternedString, info: ReferenceInfo) {
         self.node
             .current
             .references
             .pin()
-            .insert(identifier, Arc::new(definition));
+            .insert(identifier, Arc::new(info));
     }
 }
 
@@ -144,28 +144,28 @@ impl From<ReferenceErrorInDefinition> for () {
     fn from(_: ReferenceErrorInDefinition) -> Self {}
 }
 
-// TODO: I am starting to wonder if the different types of definitions will ever matter...
+// TODO: I am starting to wonder if the different types of info will ever matter...
 #[derive(Debug, PartialEq)]
-pub enum ReferenceDefinition {
-    FunctionDefinition(Result<Arc<TypeDefinition>, ReferenceErrorInDefinition>),
-    ArgumentDefinition(Arc<TypeDefinition>),
+pub enum ReferenceInfo {
+    FunctionDefinition(Result<Arc<TypeInfo>, ReferenceErrorInDefinition>),
+    ArgumentDefinition(Arc<TypeInfo>),
 }
 
-impl ReferenceDefinition {
-    pub fn as_type_definition(&self) -> Result<&TypeDefinition, ReferenceErrorInDefinition> {
+impl ReferenceInfo {
+    pub fn as_type_info(&self) -> Result<&TypeInfo, ReferenceErrorInDefinition> {
         match self {
-            ReferenceDefinition::FunctionDefinition(type_definition) => match *type_definition {
+            ReferenceInfo::FunctionDefinition(type_definition) => match *type_definition {
                 Ok(ref x) => Ok(x.as_ref()),
                 Err(_) => Err(ReferenceErrorInDefinition),
             },
-            ReferenceDefinition::ArgumentDefinition(type_definition) => Ok(type_definition),
+            ReferenceInfo::ArgumentDefinition(type_definition) => Ok(type_definition),
         }
     }
 }
 
 pub trait Stage {
-    type ReferenceDefinition: std::fmt::Debug + PartialEq + Clone;
-    type TypeDefinition: std::fmt::Debug + PartialEq + Clone;
+    type ReferenceInfo: std::fmt::Debug + PartialEq + Clone;
+    type TypeInfo: std::fmt::Debug + PartialEq + Clone;
     type Type: std::fmt::Debug + PartialEq + Clone;
 }
 
@@ -173,13 +173,13 @@ pub trait Stage {
 pub enum Lowered {}
 
 impl Stage for Lowered {
-    /// A reference or type without a definition means we couldn't locate the identifier that was
-    /// referring to it, which is an error. However, we delay resolving the error to type checking
-    /// phase to be resolved with the rest of the type checking errors.
+    /// A reference or type without info means we couldn't locate the identifier that was referring
+    /// to it, which is an error. However, we delay resolving the error to type checking phase to be
+    /// resolved with the rest of the type checking errors.
     ///
     /// This leaves lowering to be an errorless stage
-    type ReferenceDefinition = Option<Arc<ReferenceDefinition>>;
-    type TypeDefinition = Option<Arc<TypeDefinition>>;
+    type ReferenceInfo = Option<Arc<ReferenceInfo>>;
+    type TypeInfo = Option<Arc<TypeInfo>>;
     type Type = ();
 }
 
@@ -187,15 +187,15 @@ impl Stage for Lowered {
 pub enum Typed {}
 
 impl Stage for Typed {
-    type ReferenceDefinition = Arc<ReferenceDefinition>;
-    type TypeDefinition = Arc<TypeDefinition>;
+    type ReferenceInfo = Arc<ReferenceInfo>;
+    type TypeInfo = Arc<TypeInfo>;
     type Type = Ty;
 }
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct Reference<S: Stage> {
-    pub definition: S::ReferenceDefinition,
-    // TODO: Is this useful? `definition` already contains the type.
+    pub info: S::ReferenceInfo,
+    // TODO: Is this useful? `info` already contains the type.
     pub ty: S::Type,
 
     pub identifier: Identifier,
@@ -204,7 +204,7 @@ pub struct Reference<S: Stage> {
 impl Reference<Lowered> {
     fn from_ast(ast: Identifier, scope: &ScopeStack) -> Reference<Lowered> {
         Reference {
-            definition: scope.get_reference(ast.value),
+            info: scope.get_reference(ast.value),
             ty: (),
             identifier: ast,
         }
@@ -303,7 +303,7 @@ impl Block<Lowered> {
 
 #[derive(Debug, PartialEq)]
 pub struct HirType<S: Stage> {
-    pub definition: S::TypeDefinition,
+    pub info: S::TypeInfo,
 
     /// The span of the literal or identifier or expression with that particular type
     pub span: Span,
@@ -313,9 +313,10 @@ pub struct HirType<S: Stage> {
     pub identifier_or_builtin: Result<InternedString, &'static str>,
 }
 
-/// This represents the original location where the type was defined
+/// This represents the original location where the type was defined as well as the actual value of
+/// the type
 #[derive(Debug, PartialEq)]
-pub struct TypeDefinition {
+pub struct TypeInfo {
     pub value: Ty,
 
     pub span: Span,
@@ -325,7 +326,7 @@ impl HirType<Lowered> {
     fn from_ast(ast: parse::Type, scope: &ScopeStack) -> Self {
         match ast {
             parse::Type::Unit(span) => HirType {
-                definition: Some(Arc::new(TypeDefinition {
+                info: Some(Arc::new(TypeInfo {
                     value: Ty::Unit,
                     // unit type is builtin
                     span: Span::builtin(),
@@ -334,10 +335,10 @@ impl HirType<Lowered> {
                 identifier_or_builtin: Err("()"),
             },
             parse::Type::Ident(Identifier { value, span }) => {
-                let definition = scope.get_type(value);
+                let info = scope.get_type(value);
 
                 HirType {
-                    definition,
+                    info,
                     span,
                     identifier_or_builtin: Ok(value),
                 }
@@ -386,7 +387,7 @@ impl Function<Lowered> {
             Some(ty) => (HirType::from_ast(ty, scope), false),
             None => (
                 HirType {
-                    definition: Some(Arc::new(TypeDefinition {
+                    info: Some(Arc::new(TypeInfo {
                         value: Ty::Unit,
                         // unit type is builtin
                         span: Span::builtin(),
@@ -408,10 +409,10 @@ impl Function<Lowered> {
             .map(|item| {
                 let ty = HirType::from_ast(item.ty, scope);
 
-                if let Some(definition) = &ty.definition {
+                if let Some(info) = &ty.info {
                     function_scope.push_reference(
                         item.ident.value,
-                        ReferenceDefinition::ArgumentDefinition(Arc::clone(definition)),
+                        ReferenceInfo::ArgumentDefinition(Arc::clone(info)),
                     );
                 }
 
@@ -439,7 +440,7 @@ impl Function<Lowered> {
         }
     }
 
-    fn to_type_definition(&self) -> Result<Arc<TypeDefinition>, ReferenceErrorInDefinition> {
+    fn to_type_info(&self) -> Result<Arc<TypeInfo>, ReferenceErrorInDefinition> {
         let ty = self
             .signature
             .args
@@ -449,10 +450,10 @@ impl Function<Lowered> {
             .rfold(
                 self.signature
                     .return_type
-                    .definition
+                    .info
                     .as_ref()
-                    .map(|definition| definition.value.clone()),
-                |return_type, arg| match (return_type, &arg.ty.definition) {
+                    .map(|info| info.value.clone()),
+                |return_type, arg| match (return_type, &arg.ty.info) {
                     (Some(return_type), Some(arg)) => Some(Ty::Fn(crate::ty::FuncSignature {
                         arg: Box::new(arg.value.clone()),
                         return_type: Box::new(return_type),
@@ -462,7 +463,7 @@ impl Function<Lowered> {
             )
             .ok_or(ReferenceErrorInDefinition)?;
 
-        Ok(Arc::new(TypeDefinition {
+        Ok(Arc::new(TypeInfo {
             value: ty,
             span: Span::new(self.name.span.start, self.signature.span.end),
         }))
@@ -488,7 +489,7 @@ impl Hir<Lowered> {
 
                     scope.push_reference(
                         function.name.value,
-                        ReferenceDefinition::FunctionDefinition(function.to_type_definition()),
+                        ReferenceInfo::FunctionDefinition(function.to_type_info()),
                     );
 
                     function
