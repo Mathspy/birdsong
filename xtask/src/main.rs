@@ -306,13 +306,21 @@ fn test_file(test_content: &str) -> RunResult {
     }
 }
 
-fn run_tests() -> ExitCode {
+fn run_tests(subcommand: Option<String>) -> ExitCode {
     let test_runner_start_time = Instant::now();
     let tests_dir = dir_from_root("tests");
 
     let tests = fs::read_dir(&tests_dir)
         .expect("couldn't locate tests directory")
         .map(|test| Ok::<_, io::Error>(tests_dir.join(test?.path())))
+        .filter(|test_path| match (&subcommand, test_path) {
+            (None, _) | (_, Err(_)) => true,
+            (Some(test_filter), Ok(path)) => path
+                .file_name()
+                .and_then(|file_name| file_name.to_str())
+                .map(|file_name| file_name.contains(test_filter))
+                .unwrap_or(true),
+        })
         .collect::<Result<Vec<_>, _>>()
         .expect("failed to read test path");
 
@@ -507,10 +515,14 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
 }
 
 fn main() -> ExitCode {
-    let command = env::args().nth(1);
+    let mut args = env::args();
+    let command = args.nth(1);
 
     match command.as_deref() {
-        Some("test") => run_tests(),
+        Some("test") => {
+            let subcommand = args.next();
+            run_tests(subcommand)
+        }
         Some(other) => {
             eprintln!("Unknown command: {other}");
             ExitCode::FAILURE
