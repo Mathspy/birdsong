@@ -6,12 +6,13 @@ use crate::{
     lex::InternedString,
     parse::{self, Ast, Identifier},
     span::Span,
-    ty::Ty,
+    ty::{EffectId, Ty},
 };
 
 #[derive(Debug, Default)]
 pub struct Scope {
     pub types: HashMap<InternedString, Arc<TypeInfo>>,
+    pub effects: HashMap<InternedString, Arc<EffectInfo>>,
     pub references: HashMap<InternedString, Arc<ReferenceInfo>>,
 }
 
@@ -75,6 +76,25 @@ impl ScopeStack {
                 .get(&identifier, &scope.types.guard())
                 .map(Arc::clone)
         })
+    }
+
+    fn get_effect(&self, identifier: InternedString) -> Option<Arc<EffectInfo>> {
+        self.iter().find_map(|scope| {
+            scope
+                .effects
+                .get(&identifier, &scope.effects.guard())
+                .map(Arc::clone)
+        })
+    }
+
+    fn push_effect(&self, identifier: InternedString, info: EffectInfo) -> Arc<EffectInfo> {
+        let info = Arc::new(info);
+        self.node
+            .current
+            .effects
+            .pin()
+            .insert(identifier, Arc::clone(&info));
+        info
     }
 
     pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<ReferenceInfo>> {
@@ -145,16 +165,19 @@ impl From<ReferenceErrorInDefinition> for () {
 }
 
 // TODO: I am starting to wonder if the different types of info will ever matter...
+// Yeah we need to get rid of this lol
 #[derive(Debug, PartialEq)]
 pub enum ReferenceInfo {
     FunctionDefinition(Result<Arc<TypeInfo>, ReferenceErrorInDefinition>),
+    EffectOperationDefinition(Result<Arc<TypeInfo>, ReferenceErrorInDefinition>),
     ArgumentDefinition(Arc<TypeInfo>),
 }
 
 impl ReferenceInfo {
     pub fn as_type_info(&self) -> Result<&TypeInfo, ReferenceErrorInDefinition> {
         match self {
-            ReferenceInfo::FunctionDefinition(type_definition) => match *type_definition {
+            ReferenceInfo::FunctionDefinition(type_definition)
+            | ReferenceInfo::EffectOperationDefinition(type_definition) => match *type_definition {
                 Ok(ref x) => Ok(x.as_ref()),
                 Err(_) => Err(ReferenceErrorInDefinition),
             },
@@ -167,6 +190,7 @@ pub trait Stage {
     type ReferenceInfo: std::fmt::Debug + PartialEq + Clone;
     type TypeInfo: std::fmt::Debug + PartialEq + Clone;
     type Type: std::fmt::Debug + PartialEq + Clone;
+    type Effect: std::fmt::Debug + PartialEq;
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +205,8 @@ impl Stage for Lowered {
     type ReferenceInfo = Option<Arc<ReferenceInfo>>;
     type TypeInfo = Option<Arc<TypeInfo>>;
     type Type = ();
+    // TODO: Better error please
+    type Effect = Result<Effect, ()>;
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +216,7 @@ impl Stage for Typed {
     type ReferenceInfo = Arc<ReferenceInfo>;
     type TypeInfo = Arc<TypeInfo>;
     type Type = Ty;
+    type Effect = Effect;
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -221,13 +248,20 @@ pub struct FunctionCallExpr<S: Stage> {
 }
 impl FunctionCallExpr<Lowered> {
     fn from_ast(ast: parse::FunctionCallExpr, scope: &ScopeStack) -> FunctionCallExpr<Lowered> {
-        FunctionCallExpr {
-            callee: Expr::from_ast(ast.callee, scope),
-            args: ast
-                .args
+        let args = if ast.args.is_empty() {
+            vec![Expr::UnitLit(UnitLitExpr {
+                span: ast.callee.span(),
+            })]
+        } else {
+            ast.args
                 .into_iter()
                 .map(|arg| Expr::from_ast(arg, scope))
-                .collect(),
+                .collect()
+        };
+
+        FunctionCallExpr {
+            callee: Expr::from_ast(ast.callee, scope),
+            args,
             ty: (),
             span: ast.span,
         }
@@ -287,7 +321,20 @@ impl Expr<Lowered> {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum Stmt<S: Stage> {
+    ExprStmt(Expr<S>),
+}
+impl Stmt<Lowered> {
+    fn from_ast(ast: parse::Stmt, scope: &ScopeStack) -> Stmt<Lowered> {
+        match ast {
+            parse::Stmt::ExprStmt(expr) => Stmt::ExprStmt(Expr::from_ast(expr, scope)),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Block<S: Stage> {
+    pub stmts: Vec<Stmt<S>>,
     pub last_expr: Expr<S>,
 
     pub span: Span,
@@ -295,6 +342,11 @@ pub struct Block<S: Stage> {
 impl Block<Lowered> {
     fn from_ast(ast: parse::Block, scope: &ScopeStack) -> Block<Lowered> {
         Block {
+            stmts: ast
+                .stmts
+                .into_iter()
+                .map(|stmt| Stmt::from_ast(stmt, scope))
+                .collect(),
             last_expr: Expr::from_ast(ast.last_expr, scope),
             span: ast.span,
         }
@@ -362,28 +414,47 @@ pub struct FunctionArguments<S: Stage> {
     pub span: Span,
 }
 
+#[derive(Clone, Debug)]
+pub struct EffectInfo {
+    pub id: EffectId,
+
+    /// The span of where the effect was defined
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Effect {
+    pub info: Arc<EffectInfo>,
+    pub identifier: Identifier,
+}
+
+impl PartialEq for Effect {
+    fn eq(&self, other: &Self) -> bool {
+        self.info.id == other.info.id
+    }
+}
+impl Eq for Effect {}
+
+#[derive(Debug, PartialEq)]
+pub enum EffectKind<S: Stage> {
+    Total(Span),
+    NonTotal(S::Effect),
+}
+
 #[derive(Debug, PartialEq)]
 pub struct FunctionSignature<S: Stage> {
     pub args: FunctionArguments<S>,
     pub return_type: HirType<S>,
+    pub effect: EffectKind<S>,
 
     pub span: Span,
     /// Only used for error reporting, not required for HIR processing
     pub has_default_return_type: bool,
 }
 
-#[derive(Debug, PartialEq)]
-pub struct Function<S: Stage> {
-    pub name: Identifier,
-    pub signature: FunctionSignature<S>,
-    pub body: Block<S>,
-
-    pub span: Span,
-}
-
-impl Function<Lowered> {
-    fn from_ast(ast: parse::Function, scope: &ScopeStack) -> Function<Lowered> {
-        let (return_type, has_default_return_type) = match ast.signature.return_type {
+impl FunctionSignature<Lowered> {
+    fn from_ast(ast: parse::FunctionSignature, scope: &ScopeStack) -> FunctionSignature<Lowered> {
+        let (return_type, has_default_return_type) = match ast.return_type {
             Some(ty) => (HirType::from_ast(ty, scope), false),
             None => (
                 HirType {
@@ -392,17 +463,14 @@ impl Function<Lowered> {
                         // unit type is builtin
                         span: Span::builtin(),
                     })),
-                    span: Span::new(ast.signature.args.span.end, ast.signature.args.span.end + 1),
+                    span: Span::new(ast.args.span.end, ast.args.span.end + 1),
                     identifier_or_builtin: Err("()"),
                 },
                 true,
             ),
         };
 
-        let function_scope = scope.enter();
-
         let args = ast
-            .signature
             .args
             .items
             .into_iter()
@@ -410,7 +478,7 @@ impl Function<Lowered> {
                 let ty = HirType::from_ast(item.ty, scope);
 
                 if let Some(info) = &ty.info {
-                    function_scope.push_reference(
+                    scope.push_reference(
                         item.ident.value,
                         ReferenceInfo::ArgumentDefinition(Arc::clone(info)),
                     );
@@ -424,32 +492,60 @@ impl Function<Lowered> {
             })
             .collect::<Vec<_>>();
 
-        Self {
-            name: ast.name,
-            signature: FunctionSignature {
-                args: FunctionArguments {
-                    items: args,
-                    span: ast.signature.args.span,
-                },
-                return_type,
-                span: ast.signature.span,
-                has_default_return_type,
+        let effect = match ast.effect {
+            Some(parse::Effect::Ident(ident)) => EffectKind::NonTotal(
+                scope
+                    .get_effect(ident.value)
+                    .map(|effect_ty| Effect {
+                        info: effect_ty,
+                        identifier: ident,
+                    })
+                    .ok_or(()),
+            ),
+            Some(parse::Effect::Total(span)) => EffectKind::Total(span),
+            None => EffectKind::Total(Span::new(return_type.span.end, return_type.span.end + 1)),
+        };
+
+        FunctionSignature {
+            args: FunctionArguments {
+                items: args,
+                span: ast.args.span,
             },
-            body: Block::from_ast(ast.body, &function_scope),
+            return_type,
+            effect,
             span: ast.span,
+            has_default_return_type,
         }
     }
 
-    fn to_type_info(&self) -> Result<Arc<TypeInfo>, ReferenceErrorInDefinition> {
+    fn as_ty(&self) -> Result<crate::ty::FuncSignature, ReferenceErrorInDefinition> {
+        if self.args.items.is_empty() {
+            return Ok(crate::ty::FuncSignature {
+                arg: Box::new(Ty::Unit),
+                return_type: Box::new(
+                    self.return_type
+                        .info
+                        .as_ref()
+                        .ok_or(ReferenceErrorInDefinition)?
+                        .value
+                        .clone(),
+                ),
+                effect: match &self.effect {
+                    EffectKind::Total(_) => EffectId::total(),
+                    EffectKind::NonTotal(effect) => effect
+                        .as_ref()
+                        .map(|effect| effect.info.id)
+                        .map_err(|_| ReferenceErrorInDefinition)?,
+                },
+            });
+        }
+
         let ty = self
-            .signature
             .args
             .items
             .iter()
-            .rev()
             .rfold(
-                self.signature
-                    .return_type
+                self.return_type
                     .info
                     .as_ref()
                     .map(|info| info.value.clone()),
@@ -457,22 +553,116 @@ impl Function<Lowered> {
                     (Some(return_type), Some(arg)) => Some(Ty::Fn(crate::ty::FuncSignature {
                         arg: Box::new(arg.value.clone()),
                         return_type: Box::new(return_type),
+                        effect: match &self.effect {
+                            EffectKind::Total(_) => EffectId::total(),
+                            EffectKind::NonTotal(effect) => {
+                                effect.as_ref().map(|effect| effect.info.id).ok()?
+                            }
+                        },
                     })),
                     _ => None,
                 },
             )
             .ok_or(ReferenceErrorInDefinition)?;
 
-        Ok(Arc::new(TypeInfo {
-            value: ty,
-            span: Span::new(self.name.span.start, self.signature.span.end),
-        }))
+        match ty {
+            Ty::Fn(func_signature) => Ok(func_signature),
+            _ => unreachable!("we handled the case where Ty is just the return type above"),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Function<S: Stage> {
+    pub name: Identifier,
+    pub signature: FunctionSignature<S>,
+    pub body: Block<S>,
+
+    pub span: Span,
+}
+
+impl Function<Lowered> {
+    fn from_ast(ast: parse::Function, scope: &ScopeStack) -> Function<Lowered> {
+        let function_scope = scope.enter();
+
+        let signature = FunctionSignature::from_ast(ast.signature, &function_scope);
+
+        Self {
+            name: ast.name,
+            signature,
+            body: Block::from_ast(ast.body, &function_scope),
+            span: ast.span,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct EffectOperation<S: Stage> {
+    pub name: Identifier,
+    pub signature: FunctionSignature<S>,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct EffectDefinition<S: Stage> {
+    pub id: EffectId,
+    pub name: Identifier,
+    pub operation: EffectOperation<S>,
+
+    pub span: Span,
+}
+
+impl EffectDefinition<Lowered> {
+    fn from_ast(ast: parse::EffectDefinition, scope: &ScopeStack) -> EffectDefinition<Lowered> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let mut hasher = DefaultHasher::new();
+        ast.hash(&mut hasher);
+        let id = EffectId::new(hasher.finish());
+
+        let info = scope.push_effect(ast.name.value, EffectInfo { id, span: ast.span });
+
+        // FunctionSignature::from_ast expects to be one scope deeper so it may add the arguments
+        // to the scope but we don't really care about those so we just pass in this useless scope and drop
+        // it later
+        let useless_scope = scope.enter();
+
+        let signature = FunctionSignature {
+            effect: EffectKind::NonTotal(Ok(Effect {
+                info,
+                identifier: ast.name,
+            })),
+            ..FunctionSignature::from_ast(ast.operation.signature, &useless_scope)
+        };
+
+        scope.push_reference(
+            ast.operation.name.value,
+            ReferenceInfo::EffectOperationDefinition(signature.as_ty().map(|ty| {
+                Arc::new(TypeInfo {
+                    value: Ty::EffOp(ty),
+                    span: Span::new(ast.operation.name.span.start, signature.span.end),
+                })
+            })),
+        );
+
+        EffectDefinition {
+            id,
+            name: ast.name,
+            operation: EffectOperation {
+                name: ast.operation.name,
+                signature,
+                span: ast.span,
+            },
+            span: ast.span,
+        }
     }
 }
 
 /// This is the High-level Intermediate Representation of a Birdsong program
 #[derive(Debug, PartialEq)]
 pub struct Hir<S: Stage> {
+    pub effects: Vec<EffectDefinition<S>>,
     pub functions: Vec<Function<S>>,
 
     pub span: Span,
@@ -481,6 +671,11 @@ pub struct Hir<S: Stage> {
 impl Hir<Lowered> {
     pub fn from_ast(ast: Ast, scope: &ScopeStack) -> Hir<Lowered> {
         Self {
+            effects: ast
+                .effects
+                .into_iter()
+                .map(|effect| EffectDefinition::from_ast(effect, scope))
+                .collect(),
             functions: ast
                 .functions
                 .into_iter()
@@ -489,7 +684,15 @@ impl Hir<Lowered> {
 
                     scope.push_reference(
                         function.name.value,
-                        ReferenceInfo::FunctionDefinition(function.to_type_info()),
+                        ReferenceInfo::FunctionDefinition(function.signature.as_ty().map(|ty| {
+                            Arc::new(TypeInfo {
+                                value: Ty::Fn(ty),
+                                span: Span::new(
+                                    function.name.span.start,
+                                    function.signature.span.end,
+                                ),
+                            })
+                        })),
                     );
 
                     function

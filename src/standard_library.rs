@@ -8,7 +8,7 @@ use crate::{
     Scope,
     hir::{self, TypeInfo},
     span::Span,
-    ty::{FuncSignature, Ty},
+    ty::{EffectId, FuncSignature, Ty},
 };
 
 impl Scope {
@@ -31,6 +31,7 @@ impl hir::ScopeStack {
                     span: Span::builtin(),
                 }),
             )]),
+            effects: HashMap::new(),
             references: HashMap::from([(
                 interner.get_or_intern("add"),
                 Arc::new(hir::ReferenceInfo::FunctionDefinition(Ok(Arc::new(
@@ -40,7 +41,9 @@ impl hir::ScopeStack {
                             return_type: Box::new(Ty::Fn(FuncSignature {
                                 arg: Box::new(Ty::Int),
                                 return_type: Box::new(Ty::Int),
+                                effect: EffectId::total(),
                             })),
+                            effect: EffectId::total(),
                         }),
                         // add function's definition is builtin
                         span: Span::builtin(),

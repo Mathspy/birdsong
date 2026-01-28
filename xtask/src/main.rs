@@ -218,6 +218,7 @@ fn run_test(test_content: &str) -> TestResult {
         .arg("run")
         .arg("-")
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .stdin(Stdio::piped())
         .spawn()
         .expect("TODO");
@@ -239,6 +240,14 @@ fn run_test(test_content: &str) -> TestResult {
     });
 
     let run_output = run_test.wait_with_output().expect("Failed to read stdout");
+    if !run_output.status.success() {
+        let errors = str::from_utf8(&run_output.stderr).expect("TODO");
+
+        return TestResult::Fail {
+            content: test_content.to_owned(),
+            errors: errors.trim_matches('\n').to_owned(),
+        };
+    }
     let mut run_output =
         String::from_utf8(run_output.stdout).expect("birdsong stdout invalid utf8");
 

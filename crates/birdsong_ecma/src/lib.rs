@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    collections::HashMap,
     fmt::{self, Display, Write},
     iter::{Fuse, Peekable},
 };
@@ -97,6 +98,7 @@ impl Display for EcmaAst {
     }
 }
 
+#[derive(Debug)]
 pub enum EcmaStatement {
     RawStatement(&'static str),
     ExpressionStatement(Box<EcmaExpressionStatement>),
@@ -121,6 +123,7 @@ impl Display for EcmaStatement {
     }
 }
 
+#[derive(Debug)]
 pub struct EcmaExpressionStatement {
     pub expression: EcmaExpression,
 }
@@ -131,6 +134,7 @@ impl Display for EcmaExpressionStatement {
     }
 }
 
+#[derive(Debug)]
 pub struct EcmaReturnStatement {
     pub argument: Option<EcmaExpression>,
 }
@@ -147,6 +151,7 @@ impl Display for EcmaReturnStatement {
     }
 }
 
+#[derive(Debug)]
 pub enum EcmaDeclarationStatementKind {
     Const,
 }
@@ -159,6 +164,7 @@ impl Display for EcmaDeclarationStatementKind {
     }
 }
 
+#[derive(Debug)]
 pub struct EcmaDeclarationStatement {
     pub kind: EcmaDeclarationStatementKind,
     pub name: Cow<'static, str>,
@@ -171,6 +177,7 @@ impl Display for EcmaDeclarationStatement {
     }
 }
 
+#[derive(Debug)]
 pub enum EcmaExpression {
     NullExpression,
     CallExpression(Box<EcmaCallExpression>),
@@ -178,6 +185,7 @@ pub enum EcmaExpression {
     NumericLiteral(Box<EcmaNumericLiteral>),
     BinaryExpression(Box<EcmaBinaryExpression>),
     IdentifierExpression(Box<EcmaIdentifierExpression>),
+    ObjectLiteralExpression(Box<EcmaObjectLiteralExpression>),
 }
 
 impl Display for EcmaExpression {
@@ -195,10 +203,14 @@ impl Display for EcmaExpression {
             EcmaExpression::IdentifierExpression(ecma_identifier_expression) => {
                 ecma_identifier_expression.fmt(f)
             }
+            EcmaExpression::ObjectLiteralExpression(ecma_object_literal_expression) => {
+                ecma_object_literal_expression.fmt(f)
+            }
         }
     }
 }
 
+#[derive(Debug)]
 pub struct EcmaCallExpression {
     pub callee: EcmaExpression,
     pub arguments: Vec<EcmaExpression>,
@@ -225,6 +237,7 @@ impl Display for EcmaCallExpression {
     }
 }
 
+#[derive(Debug)]
 pub struct EcmaArrowFunctionExpression {
     pub params: EcmaFormalParameters,
     pub body: Vec<EcmaStatement>,
@@ -241,10 +254,12 @@ impl Display for EcmaArrowFunctionExpression {
     }
 }
 
+#[derive(Debug)]
 pub struct EcmaFormalParameters {
     pub items: Vec<EcmaFormalParameter>,
 }
 
+#[derive(Debug)]
 pub struct EcmaFormalParameter {
     pub name: Cow<'static, str>,
 }
@@ -255,18 +270,32 @@ impl Display for EcmaFormalParameter {
     }
 }
 
-pub enum EcmaNumericLiteral {
+#[derive(Debug)]
+pub struct EcmaNumericLiteral {
+    pub kind: EcmaNumericLiteralKind,
+    pub hex: bool,
+}
+
+#[derive(Debug)]
+pub enum EcmaNumericLiteralKind {
     Int(i64),
 }
 
 impl Display for EcmaNumericLiteral {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            EcmaNumericLiteral::Int(int) => write!(f, "{int}"),
+        match self.kind {
+            EcmaNumericLiteralKind::Int(int) => {
+                if self.hex {
+                    write!(f, "{int:#x}")
+                } else {
+                    write!(f, "{int}")
+                }
+            }
         }
     }
 }
 
+#[derive(Debug)]
 pub struct EcmaBinaryExpression {
     pub left: EcmaExpression,
     pub operator: EcmaBinaryOperator,
@@ -283,6 +312,7 @@ impl Display for EcmaBinaryExpression {
     }
 }
 
+#[derive(Debug)]
 pub enum EcmaBinaryOperator {
     Addition,
 }
@@ -295,6 +325,7 @@ impl Display for EcmaBinaryOperator {
     }
 }
 
+#[derive(Debug)]
 pub struct EcmaIdentifierExpression {
     pub id: Cow<'static, str>,
 }
@@ -302,5 +333,26 @@ pub struct EcmaIdentifierExpression {
 impl Display for EcmaIdentifierExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.id.fmt(f)
+    }
+}
+
+#[derive(Debug)]
+pub struct EcmaObjectLiteralExpression {
+    pub object: HashMap<&'static str, EcmaExpression>,
+}
+
+impl Display for EcmaObjectLiteralExpression {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_char('{')?;
+        self.object.iter().try_for_each(|(key, value)| {
+            write!(f, r#"{key}:"#)?;
+            value.fmt(f)?;
+            f.write_char(',')?;
+
+            Ok(())
+        })?;
+        f.write_char('}')?;
+
+        Ok(())
     }
 }

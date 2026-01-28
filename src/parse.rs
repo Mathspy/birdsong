@@ -17,7 +17,7 @@ pub struct UnitLitExpr {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy, Hash)]
 pub struct Identifier {
     pub value: InternedString,
 
@@ -40,6 +40,17 @@ pub enum Expr {
     FunctionCall(Box<FunctionCallExpr>),
 }
 
+impl Expr {
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
+            Expr::IntLit(int_lit_expr) => int_lit_expr.span,
+            Expr::Identifier(identifier) => identifier.span,
+            Expr::FunctionCall(function_call_expr) => function_call_expr.span,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Stmt {
     ExprStmt(Expr),
@@ -53,7 +64,7 @@ pub struct Block {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Hash)]
 pub enum Type {
     Unit(Span),
     Ident(Identifier),
@@ -67,13 +78,13 @@ impl Type {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Hash)]
 pub enum Effect {
     Total(Span),
     Ident(Identifier),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Hash)]
 pub struct FunctionSignature {
     pub args: FunctionArguments,
     pub return_type: Option<Type>,
@@ -81,14 +92,14 @@ pub struct FunctionSignature {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Hash)]
 pub struct FunctionArgument {
     pub ident: Identifier,
     pub ty: Type,
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Hash)]
 pub struct FunctionArguments {
     pub items: Vec<FunctionArgument>,
     pub span: Span,
@@ -103,7 +114,7 @@ pub struct Function {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Hash)]
 pub struct EffectOperation {
     pub name: Identifier,
     pub signature: FunctionSignature,
@@ -111,7 +122,7 @@ pub struct EffectOperation {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Hash)]
 pub struct EffectDefinition {
     pub name: Identifier,
     pub operation: EffectOperation,

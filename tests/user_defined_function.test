@@ -13,7 +13,7 @@ const nine = () => {
   return add(4)(5);
 };
 const test = () => {
-  return nine();
+  return nine(null);
 };
 ---------------OUTPUT-------------------
 9

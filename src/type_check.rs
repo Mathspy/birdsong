@@ -5,8 +5,8 @@ use lasso::ThreadedRodeo;
 
 use crate::{
     hir::{
-        Block, Expr, Function, FunctionArgument, FunctionArguments, FunctionCallExpr,
-        FunctionSignature, HirType, Lowered, Reference, Typed,
+        Block, EffectKind, Expr, Function, FunctionArgument, FunctionArguments, FunctionCallExpr,
+        FunctionSignature, HirType, Lowered, Reference, Stmt, Typed,
     },
     span::Span,
     ty::{FuncSignature, Ty},
@@ -29,14 +29,23 @@ impl fmt::Display for Ty {
                     f.write_str("`int`")
                 }
             }
-            Ty::Fn(FuncSignature { arg, return_type }) => {
+            Ty::Fn(FuncSignature {
+                arg,
+                return_type,
+                effect,
+            }) => {
                 f.write_str("`fn(")?;
                 write!(f, "{:#}", arg)?;
                 f.write_str(") -> ")?;
                 write!(f, "{:#}`", return_type)?;
 
+                if !effect.is_total() {
+                    todo!()
+                }
+
                 Ok(())
             }
+            _ => todo!(),
         }
     }
 }
@@ -213,7 +222,8 @@ fn type_check_expr(
             let mut function_type = callee.ty();
             let remainder = loop {
                 match (function_type, args_types.next()) {
-                    (Ty::Fn(func_signature), Some(arg_inferred_type)) => {
+                    (Ty::Fn(func_signature), Some(arg_inferred_type))
+                    | (Ty::EffOp(func_signature), Some(arg_inferred_type)) => {
                         match arg_inferred_type {
                             Ok(arg) => {
                                 let actual_type = arg.ty();
@@ -304,6 +314,14 @@ fn type_check_function_signature(
         }
     };
 
+    let effect = match signature.effect {
+        EffectKind::Total(span) => EffectKind::Total(span),
+        EffectKind::NonTotal(effect) => match effect {
+            Ok(effect) => EffectKind::NonTotal(effect),
+            Err(_) => todo!(),
+        },
+    };
+
     if has_errors {
         return Err(());
     }
@@ -318,6 +336,7 @@ fn type_check_function_signature(
             span: signature.return_type.span,
             identifier_or_builtin: signature.return_type.identifier_or_builtin,
         },
+        effect,
         span: signature.span,
         has_default_return_type: signature.has_default_return_type,
     })
@@ -336,6 +355,15 @@ pub fn type_check_function(
     let Ok(signature) = type_check_function_signature(function.signature, &errors) else {
         return Err(errors);
     };
+
+    let stmts_result = function
+        .body
+        .stmts
+        .into_iter()
+        .map(|stmt| match stmt {
+            Stmt::ExprStmt(expr) => Ok::<_, ()>(Stmt::ExprStmt(type_check_expr(expr, &errors)?)),
+        })
+        .collect::<Result<Vec<Stmt<Typed>>, _>>();
 
     let last_expr = type_check_expr(function.body.last_expr, &errors);
 
@@ -358,11 +386,16 @@ pub fn type_check_function(
     if !errors.is_empty() {
         return Err(errors);
     }
+    let stmts = match stmts_result {
+        Ok(stmts) => stmts,
+        Err(_) => return Err(errors),
+    };
 
     Ok(Function {
         name: function.name,
         signature,
         body: Block {
+            stmts,
             last_expr,
             span: function.body.span,
         },

@@ -104,6 +104,7 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
     Ok(generate_ecma(
         Hir {
             functions,
+            effects: Vec::new(),
             span: hir.span,
         },
         env,
