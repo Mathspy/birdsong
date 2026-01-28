@@ -208,7 +208,7 @@ fn type_check_expr(
                 .into_iter()
                 .map(|expr| type_check_expr(expr, errors));
 
-            let mut error = false;
+            let mut has_errors = false;
             let mut args = Vec::new();
             let mut function_type = callee.ty();
             let remainder = loop {
@@ -224,7 +224,7 @@ fn type_check_expr(
                                 // The argument's type didn't match the function signature's type we
                                 // will mark this expression as containing an error but keep going
                                 if *func_signature.arg != actual_type {
-                                    error = true;
+                                    has_errors = true;
 
                                     errors.push(TypeError::ArgumentTypeMismatch {
                                         call: callee.span(),
@@ -238,7 +238,7 @@ fn type_check_expr(
                                 // We couldn't infer the argument type due to an error, we keep
                                 // going but mark the expression as containing and let the rest of
                                 // the errors accumlate
-                                error = true;
+                                has_errors = true;
                             }
                         };
 
@@ -249,7 +249,7 @@ fn type_check_expr(
                 }
             };
 
-            if error {
+            if has_errors {
                 return Err(());
             }
 
