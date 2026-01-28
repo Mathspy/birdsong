@@ -170,7 +170,7 @@ pub trait Stage {
 }
 
 #[derive(Debug, Clone)]
-pub struct Lowered;
+pub enum Lowered {}
 
 impl Stage for Lowered {
     /// A reference or type without a definition means we couldn't locate the identifier that was
@@ -184,7 +184,7 @@ impl Stage for Lowered {
 }
 
 #[derive(Debug, Clone)]
-pub struct Typed;
+pub enum Typed {}
 
 impl Stage for Typed {
     type ReferenceDefinition = Arc<ReferenceDefinition>;
