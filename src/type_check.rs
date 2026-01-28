@@ -4,9 +4,7 @@ use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
 
 use crate::{
-    hir::{
-        Block, Expr, Function, FunctionCallExpr, Lowered, Reference, ReferenceDefinition, Typed,
-    },
+    hir::{Block, Expr, Function, FunctionCallExpr, Lowered, Reference, Typed},
     span::Span,
     ty::{FuncSignature, Ty},
 };
@@ -153,7 +151,18 @@ fn type_check_expr(
     match expr {
         Expr::UnitLit(unit_lit_expr) => Ok(Expr::UnitLit(unit_lit_expr)),
         Expr::IntLit(int_lit_expr) => Ok(Expr::IntLit(int_lit_expr)),
-        Expr::Reference(_) => todo!(),
+        Expr::Reference(reference) => match reference.definition {
+            Some(definition) => {
+                let type_definition = definition.as_type_definition()?;
+
+                Ok(Expr::Reference(Reference {
+                    ty: type_definition.value.clone(),
+                    definition,
+                    identifier: reference.identifier,
+                }))
+            }
+            None => todo!(),
+        },
         Expr::FunctionCall(function_call_expr) => {
             let callee_span = function_call_expr.callee.span();
 
@@ -168,11 +177,7 @@ fn type_check_expr(
                         return Err(());
                     };
 
-                    let ty = match &*definition {
-                        ReferenceDefinition::FunctionDefinition(hir_type_definition) => {
-                            hir_type_definition.value.clone()
-                        }
-                    };
+                    let ty = definition.as_type_definition()?.value.clone();
 
                     Expr::Reference(Reference {
                         definition,
@@ -254,6 +259,7 @@ pub fn type_check_function(
     let last_expr = type_check_expr(function.body.last_expr, &errors);
 
     let Some(return_type) = function
+        .signature
         .return_type
         .definition
         .as_ref()
@@ -270,8 +276,8 @@ pub fn type_check_function(
 
     if last_expr_type != *return_type {
         errors.push(TypeError::FunctionReturnTypeMismatch {
-            expected: (return_type.clone(), function.return_type.span),
-            is_default: function.has_default_return_type,
+            expected: (return_type.clone(), function.signature.return_type.span),
+            is_default: function.signature.has_default_return_type,
             found: (last_expr_type, last_expr.span()),
         });
     }
@@ -282,12 +288,11 @@ pub fn type_check_function(
 
     Ok(Function {
         name: function.name,
-        return_type: function.return_type,
+        signature: function.signature,
         body: Block {
             last_expr,
             span: function.body.span,
         },
         span: function.span,
-        has_default_return_type: function.has_default_return_type,
     })
 }

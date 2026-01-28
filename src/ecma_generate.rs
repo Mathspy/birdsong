@@ -7,8 +7,8 @@ use crate::{
 
 use birdsong_ecma::{
     EcmaArrowFunctionExpression, EcmaAst, EcmaCallExpression, EcmaDeclarationStatement,
-    EcmaDeclarationStatementKind, EcmaExpression, EcmaFormalParameters, EcmaIdentifierExpression,
-    EcmaNumericLiteral, EcmaReturnStatement, EcmaStatement,
+    EcmaDeclarationStatementKind, EcmaExpression, EcmaFormalParameter, EcmaFormalParameters,
+    EcmaIdentifierExpression, EcmaNumericLiteral, EcmaReturnStatement, EcmaStatement,
 };
 
 pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
@@ -17,7 +17,21 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
             kind: EcmaDeclarationStatementKind::Const,
             name: Cow::Owned(scope.interner.resolve(&function.name.value).to_owned()),
             value: EcmaExpression::ArrowFunctionExpression(Box::new(EcmaArrowFunctionExpression {
-                params: EcmaFormalParameters { items: Vec::new() },
+                params: EcmaFormalParameters {
+                    items: function
+                        .signature
+                        .args
+                        .items
+                        .iter()
+                        .map(|arg| EcmaFormalParameter {
+                            name: scope
+                                .interner
+                                .resolve(&arg.identifier.value)
+                                .to_owned()
+                                .into(),
+                        })
+                        .collect(),
+                },
                 body: vec![EcmaStatement::ReturnStatement(Box::new(
                     EcmaReturnStatement {
                         argument: Some(generate_ecma_from_expr(&function.body.last_expr, scope)),

@@ -9,18 +9,67 @@ use crate::{
     ty::Ty,
 };
 
+#[derive(Debug, Default)]
 pub struct Scope {
     pub types: HashMap<InternedString, Arc<TypeDefinition>>,
     pub references: HashMap<InternedString, Arc<ReferenceDefinition>>,
 }
 
+#[derive(Debug)]
+pub struct ScopeStackNode {
+    previous: Option<ScopeStack>,
+    current: Scope,
+}
+
+#[derive(Debug)]
 pub struct ScopeStack {
-    pub stack: Vec<Scope>,
+    node: Arc<ScopeStackNode>,
+}
+
+struct ScopeStackIter<'a> {
+    inner: Option<&'a ScopeStack>,
+}
+
+impl<'a> Iterator for ScopeStackIter<'a> {
+    type Item = &'a Scope;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let inner = self.inner?;
+
+        self.inner = inner.node.previous.as_ref();
+
+        Some(&inner.node.current)
+    }
 }
 
 impl ScopeStack {
+    pub fn new(root: Scope) -> Self {
+        Self {
+            node: Arc::new(ScopeStackNode {
+                previous: None,
+                current: root,
+            }),
+        }
+    }
+
+    fn iter(&self) -> ScopeStackIter<'_> {
+        ScopeStackIter { inner: Some(self) }
+    }
+
+    /// Indicates entering a new scope
+    fn enter(&self) -> Self {
+        Self {
+            node: Arc::new(ScopeStackNode {
+                previous: Some(ScopeStack {
+                    node: Arc::clone(&self.node),
+                }),
+                current: Scope::default(),
+            }),
+        }
+    }
+
     fn get_type(&self, identifier: InternedString) -> Option<Arc<TypeDefinition>> {
-        self.stack.iter().rev().find_map(|scope| {
+        self.iter().find_map(|scope| {
             scope
                 .types
                 .get(&identifier, &scope.types.guard())
@@ -29,7 +78,7 @@ impl ScopeStack {
     }
 
     pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<ReferenceDefinition>> {
-        self.stack.iter().rev().find_map(|scope| {
+        self.iter().find_map(|scope| {
             scope
                 .references
                 .get(&identifier, &scope.references.guard())
@@ -38,9 +87,8 @@ impl ScopeStack {
     }
 
     pub fn push_reference(&self, identifier: InternedString, definition: ReferenceDefinition) {
-        self.stack
-            .last()
-            .expect("TODO")
+        self.node
+            .current
             .references
             .pin()
             .insert(identifier, Arc::new(definition));
@@ -72,10 +120,47 @@ impl UnitLitExpr {
     }
 }
 
+/// This error means that the definition was in fact found but it itself
+/// contained a reference error, this can occur in cases like this one:
+///
+/// ```birdsong
+/// fn add_5(num: intz) -> int {
+///   add(5, num)
+/// }
+///
+/// fn other() -> int {
+///   add_5(4)
+/// }
+/// ```
+///
+/// As you can see above add_5 refers to something that we were able to find. However we can't
+/// tell what the type of add_5 actually is because inside of it is an invalid reference (`intz`;
+/// a typo). Type checking should report this error when it checks the function itself (`add_5`) so
+/// elsewhere this error can be safely ignored
+#[derive(Debug, PartialEq)]
+pub struct ReferenceErrorInDefinition;
+
+impl From<ReferenceErrorInDefinition> for () {
+    fn from(_: ReferenceErrorInDefinition) -> Self {}
+}
+
+// TODO: I am starting to wonder if the different types of definitions will ever matter...
 #[derive(Debug, PartialEq)]
 pub enum ReferenceDefinition {
-    // This needs to have the arguments as well it should have the entire function signature
-    FunctionDefinition(Arc<TypeDefinition>),
+    FunctionDefinition(Result<Arc<TypeDefinition>, ReferenceErrorInDefinition>),
+    ArgumentDefinition(Arc<TypeDefinition>),
+}
+
+impl ReferenceDefinition {
+    pub fn as_type_definition(&self) -> Result<&TypeDefinition, ReferenceErrorInDefinition> {
+        match self {
+            ReferenceDefinition::FunctionDefinition(type_definition) => match *type_definition {
+                Ok(ref x) => Ok(x.as_ref()),
+                Err(_) => Err(ReferenceErrorInDefinition),
+            },
+            ReferenceDefinition::ArgumentDefinition(type_definition) => Ok(type_definition),
+        }
+    }
 }
 
 pub trait Stage {
@@ -105,6 +190,7 @@ impl Stage for Typed {
 #[derive(Debug, PartialEq, Clone)]
 pub struct Reference<S: Stage> {
     pub definition: S::ReferenceDefinition,
+    // TODO: Is this useful? `definition` already contains the type.
     pub ty: S::Type,
 
     pub identifier: Identifier,
@@ -258,14 +344,37 @@ impl HirType {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Function<S: Stage> {
-    pub name: Identifier,
+pub struct FunctionArgument {
+    pub identifier: Identifier,
+    pub ty: HirType,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct FunctionArguments {
+    pub items: Vec<FunctionArgument>,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct FunctionSignature {
+    pub args: FunctionArguments,
     pub return_type: HirType,
-    pub body: Block<S>,
 
     pub span: Span,
     /// Only used for error reporting, not required for HIR processing
     pub has_default_return_type: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Function<S: Stage> {
+    pub name: Identifier,
+    pub signature: FunctionSignature,
+    pub body: Block<S>,
+
+    pub span: Span,
 }
 
 impl Function<Lowered> {
@@ -286,13 +395,74 @@ impl Function<Lowered> {
             ),
         };
 
+        let function_scope = scope.enter();
+
+        let args = ast
+            .signature
+            .args
+            .items
+            .into_iter()
+            .map(|item| {
+                let ty = HirType::from_ast(item.ty, scope);
+
+                if let Some(definition) = &ty.definition {
+                    function_scope.push_reference(
+                        item.ident.value,
+                        ReferenceDefinition::ArgumentDefinition(Arc::clone(definition)),
+                    );
+                }
+
+                FunctionArgument {
+                    identifier: item.ident,
+                    ty,
+                    span: item.span,
+                }
+            })
+            .collect::<Vec<_>>();
+
         Self {
             name: ast.name,
-            return_type,
-            has_default_return_type,
-            body: Block::from_ast(ast.body, scope),
+            signature: FunctionSignature {
+                args: FunctionArguments {
+                    items: args,
+                    span: ast.signature.args.span,
+                },
+                return_type,
+                span: ast.signature.span,
+                has_default_return_type,
+            },
+            body: Block::from_ast(ast.body, &function_scope),
             span: ast.span,
         }
+    }
+
+    fn to_type_definition(&self) -> Result<Arc<TypeDefinition>, ReferenceErrorInDefinition> {
+        let ty = self
+            .signature
+            .args
+            .items
+            .iter()
+            .rev()
+            .rfold(
+                self.signature
+                    .return_type
+                    .definition
+                    .as_ref()
+                    .map(|definition| definition.value.clone()),
+                |return_type, arg| match (return_type, &arg.ty.definition) {
+                    (Some(return_type), Some(arg)) => Some(Ty::Fn(crate::ty::FuncSignature {
+                        arg: Box::new(arg.value.clone()),
+                        return_type: Box::new(return_type),
+                    })),
+                    _ => None,
+                },
+            )
+            .ok_or(ReferenceErrorInDefinition)?;
+
+        Ok(Arc::new(TypeDefinition {
+            value: ty,
+            span: Span::new(self.name.span.start, self.signature.span.end),
+        }))
     }
 }
 
@@ -315,14 +485,7 @@ impl Hir<Lowered> {
 
                     scope.push_reference(
                         function.name.value,
-                        function
-                            .return_type
-                            .definition
-                            .as_ref()
-                            .map(|definition| {
-                                ReferenceDefinition::FunctionDefinition(Arc::clone(definition))
-                            })
-                            .expect("TODO"),
+                        ReferenceDefinition::FunctionDefinition(function.to_type_definition()),
                     );
 
                     function
