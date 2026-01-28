@@ -50,7 +50,6 @@ pub enum TypeError {
     },
     UnknownFunction {
         unknown: Reference<Lowered>,
-        span: Span,
     },
     UnknownType {
         unknown: HirType<Lowered>,
@@ -97,10 +96,10 @@ impl TypeError {
                     .into_iter(),
                 ))
             }
-            TypeError::UnknownFunction { span, .. } => Some(Box::new(std::iter::once(
+            TypeError::UnknownFunction { unknown } => Some(Box::new(std::iter::once(
                 miette::LabeledSpan::new_primary_with_span(
                     Some("not found in this scope".to_owned()),
-                    *span,
+                    unknown.identifier.span,
                 ),
             ))),
             TypeError::UnknownType { unknown } => Some(Box::new(std::iter::once(
@@ -183,15 +182,12 @@ fn type_check_expr(
             None => Err(()),
         },
         Expr::FunctionCall(function_call_expr) => {
-            let callee_span = function_call_expr.callee.span();
-
             let callee = match function_call_expr.callee {
                 Expr::UnitLit(_) | Expr::IntLit(_) => todo!(),
                 Expr::Reference(reference) => {
                     let Some(definition) = reference.definition else {
                         errors.push(TypeError::UnknownFunction {
                             unknown: reference.clone(),
-                            span: callee_span,
                         });
                         return Err(());
                     };
