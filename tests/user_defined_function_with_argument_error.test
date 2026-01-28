@@ -1,0 +1,25 @@
+fn add_5(num: intz) -> ints {
+    add(5, num)
+}
+
+fn other() -> int {
+    add_5(4)
+}
+----------------------------------------
+---------------ERRORS-------------------
+  × cannot find type `intz` in this scope
+   ╭─[1:15]
+ 1 │ fn add_5(num: intz) -> ints {
+   ·               ──┬─
+   ·                 ╰── not found in this scope
+ 2 │     add(5, num)
+   ╰────
+
+  × cannot find type `ints` in this scope
+   ╭─[1:24]
+ 1 │ fn add_5(num: intz) -> ints {
+   ·                        ──┬─
+   ·                          ╰── not found in this scope
+ 2 │     add(5, num)
+   ╰────
+----------------------------------------

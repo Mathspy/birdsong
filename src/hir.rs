@@ -165,6 +165,7 @@ impl ReferenceDefinition {
 
 pub trait Stage {
     type ReferenceDefinition: std::fmt::Debug + PartialEq + Clone;
+    type TypeDefinition: std::fmt::Debug + PartialEq + Clone;
     type Type: std::fmt::Debug + PartialEq + Clone;
 }
 
@@ -172,10 +173,13 @@ pub trait Stage {
 pub struct Lowered;
 
 impl Stage for Lowered {
-    /// A type without a definition means we couldn't locate the type an identifier was referring to
-    /// which is an error. However, we delay resolving it to type checking phase to be resolved with
-    /// the rest of the type checking errors this leaves lowering to be an errorless stage
+    /// A reference or type without a definition means we couldn't locate the identifier that was
+    /// referring to it, which is an error. However, we delay resolving the error to type checking
+    /// phase to be resolved with the rest of the type checking errors.
+    ///
+    /// This leaves lowering to be an errorless stage
     type ReferenceDefinition = Option<Arc<ReferenceDefinition>>;
+    type TypeDefinition = Option<Arc<TypeDefinition>>;
     type Type = ();
 }
 
@@ -184,6 +188,7 @@ pub struct Typed;
 
 impl Stage for Typed {
     type ReferenceDefinition = Arc<ReferenceDefinition>;
+    type TypeDefinition = Arc<TypeDefinition>;
     type Type = Ty;
 }
 
@@ -297,17 +302,15 @@ impl Block<Lowered> {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct HirType {
-    /// This represents an error, but we delay resolving it to type checking phase to be resolved
-    /// with the rest of the type checking errors
-    ///
-    /// A type without a definition means we couldn't locate the type an identifier was referring to
-    pub definition: Option<Arc<TypeDefinition>>,
+pub struct HirType<S: Stage> {
+    pub definition: S::TypeDefinition,
 
     /// The span of the literal or identifier or expression with that particular type
     pub span: Span,
-    /// If this type was the type of an identifier then what was that identifier originally called
-    pub identifier_name: Option<InternedString>,
+    /// If this type was the type of an identifier then what was that identifier called (i.e `int`)
+    /// and if it's not the type of an identifier than which builtin that's not an identifier is it
+    /// (i.e `()`)
+    pub identifier_or_builtin: Result<InternedString, &'static str>,
 }
 
 /// This represents the original location where the type was defined
@@ -318,7 +321,7 @@ pub struct TypeDefinition {
     pub span: Span,
 }
 
-impl HirType {
+impl HirType<Lowered> {
     fn from_ast(ast: parse::Type, scope: &ScopeStack) -> Self {
         match ast {
             parse::Type::Unit(span) => HirType {
@@ -328,7 +331,7 @@ impl HirType {
                     span: Span::builtin(),
                 })),
                 span,
-                identifier_name: None,
+                identifier_or_builtin: Err("()"),
             },
             parse::Type::Ident(Identifier { value, span }) => {
                 let definition = scope.get_type(value);
@@ -336,7 +339,7 @@ impl HirType {
                 HirType {
                     definition,
                     span,
-                    identifier_name: Some(value),
+                    identifier_or_builtin: Ok(value),
                 }
             }
         }
@@ -344,24 +347,24 @@ impl HirType {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct FunctionArgument {
+pub struct FunctionArgument<S: Stage> {
     pub identifier: Identifier,
-    pub ty: HirType,
+    pub ty: HirType<S>,
 
     pub span: Span,
 }
 
 #[derive(Debug, PartialEq)]
-pub struct FunctionArguments {
-    pub items: Vec<FunctionArgument>,
+pub struct FunctionArguments<S: Stage> {
+    pub items: Vec<FunctionArgument<S>>,
 
     pub span: Span,
 }
 
 #[derive(Debug, PartialEq)]
-pub struct FunctionSignature {
-    pub args: FunctionArguments,
-    pub return_type: HirType,
+pub struct FunctionSignature<S: Stage> {
+    pub args: FunctionArguments<S>,
+    pub return_type: HirType<S>,
 
     pub span: Span,
     /// Only used for error reporting, not required for HIR processing
@@ -371,7 +374,7 @@ pub struct FunctionSignature {
 #[derive(Debug, PartialEq)]
 pub struct Function<S: Stage> {
     pub name: Identifier,
-    pub signature: FunctionSignature,
+    pub signature: FunctionSignature<S>,
     pub body: Block<S>,
 
     pub span: Span,
@@ -389,7 +392,7 @@ impl Function<Lowered> {
                         span: Span::builtin(),
                     })),
                     span: Span::new(ast.signature.args.span.end, ast.signature.args.span.end + 1),
-                    identifier_name: None,
+                    identifier_or_builtin: Err("()"),
                 },
                 true,
             ),
