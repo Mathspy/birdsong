@@ -91,8 +91,25 @@ pub struct Function {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct EffectOperation {
+    pub name: Identifier,
+    pub signature: FunctionSignature,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Effect {
+    pub name: Identifier,
+    pub operation: EffectOperation,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Ast {
     pub functions: Vec<Function>,
+    pub effects: Vec<Effect>,
 
     pub span: Span,
 }
@@ -520,15 +537,76 @@ impl Parser {
         })
     }
 
+    pub fn parse_effect_definition(&mut self) -> Result<Effect, ParseError> {
+        let (_, Span { start, .. }) = self.eat_token_match_type(Token::Effect)?;
+        let (name, name_span) = self.eat_identifier()?;
+        let _ = self.eat_token_match_type(Token::BraceOpen)?;
+        let (
+            _,
+            Span {
+                start: operation_start,
+                ..
+            },
+        ) = self.eat_token_match_type(Token::Fn)?;
+        let (operation, operation_name_span) = self.eat_identifier()?;
+        let signature = self.parse_function_signature()?;
+        let (
+            _,
+            Span {
+                end: operation_end, ..
+            },
+        ) = self.eat_token_match_type(Token::Semi)?;
+        let (_, Span { end, .. }) = self.eat_token_match_type(Token::BraceClose)?;
+
+        Ok(Effect {
+            name: Identifier {
+                value: name,
+                span: name_span,
+            },
+            operation: EffectOperation {
+                name: Identifier {
+                    value: operation,
+                    span: operation_name_span,
+                },
+                signature,
+                span: Span::new(operation_start, operation_end),
+            },
+
+            span: Span::new(start, end),
+        })
+    }
+
     pub fn parse_program(mut self) -> Result<Ast, Vec<ParseError>> {
-        let mut parse_state = Ok(Vec::new());
+        struct Partial {
+            functions: Vec<Function>,
+            effects: Vec<Effect>,
+        }
+
+        let mut parse_state = Ok(Partial {
+            functions: Vec::new(),
+            effects: Vec::new(),
+        });
 
         while !self.end_of_output() {
             match &mut parse_state {
-                Ok(functions) => match self.parse_function() {
-                    Ok(function) => functions.push(function),
-                    Err(error) => {
-                        parse_state = Err(vec![error]);
+                Ok(state) => match self.peek() {
+                    (Token::Fn, _) => match self.parse_function() {
+                        Ok(function) => state.functions.push(function),
+                        Err(error) => {
+                            parse_state = Err(vec![error]);
+                        }
+                    },
+                    (Token::Effect, _) => match self.parse_effect_definition() {
+                        Ok(effect) => state.effects.push(effect),
+                        Err(error) => {
+                            parse_state = Err(vec![error]);
+                        }
+                    },
+                    (token, span) => {
+                        parse_state = Err(vec![ParseError::unexpected_token(
+                            (token, span),
+                            &[Token::Fn, Token::Effect],
+                        )]);
                     }
                 },
                 Err(errors) => {
@@ -541,9 +619,10 @@ impl Parser {
             };
         }
 
-        parse_state.map(|functions| Ast {
+        parse_state.map(|state| Ast {
             span: Span::new(0, self.tokens.last().expect("program isn't empty").1.end),
-            functions,
+            functions: state.functions,
+            effects: state.effects,
         })
     }
 }
@@ -639,6 +718,7 @@ mod tests {
 
                     span: Span::new(0, 34),
                 }],
+                effects: Vec::new(),
 
                 span: Span::new(0, 34)
             }

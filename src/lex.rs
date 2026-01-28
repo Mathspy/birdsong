@@ -15,6 +15,9 @@ pub enum Token {
     #[token("fn")]
     Fn,
 
+    #[token("effect")]
+    Effect,
+
     #[token("->")]
     Arrow,
 
@@ -35,6 +38,9 @@ pub enum Token {
 
     #[token(":")]
     Colon,
+
+    #[token(";")]
+    Semi,
 
     #[regex(r"[1-9][_1-9]*", |lex| lex.slice().parse::<i64>().unwrap())]
     Int(i64),
@@ -57,6 +63,7 @@ impl fmt::Display for Token {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Token::Fn => f.write_str("`fn`"),
+            Token::Effect => f.write_str("effect"),
             Token::Arrow => f.write_str("`->`"),
             Token::BraceOpen => f.write_str("`{`"),
             Token::BraceClose => f.write_str("`}`"),
@@ -64,6 +71,7 @@ impl fmt::Display for Token {
             Token::ParenClose => f.write_str("`)`"),
             Token::Comma => f.write_str("`,`"),
             Token::Colon => f.write_str("`:`"),
+            Token::Semi => f.write_str("`;`"),
             Token::Unexpected(char) => write!(f, "`{char}`"),
             Token::Int(_) => f.write_str("integer literal"),
             Token::Ident(_) => f.write_str("identity"),
