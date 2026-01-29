@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::BTreeMap,
     fmt::{self, Display, Write},
     iter::{Fuse, Peekable},
 };
@@ -338,7 +338,8 @@ impl Display for EcmaIdentifierExpression {
 
 #[derive(Debug)]
 pub struct EcmaObjectLiteralExpression {
-    pub object: HashMap<&'static str, EcmaExpression>,
+    /// We use BTreeMap to perserve the order of the fields otherwise the tests would be erratic
+    pub object: BTreeMap<&'static str, EcmaExpression>,
 }
 
 impl Display for EcmaObjectLiteralExpression {

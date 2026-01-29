@@ -13,12 +13,12 @@ const add = (a) => (b) => a + b;
 
 const test = () => {
   return {
-    eff: 0xc7867c9d,
     cont: () => {
       return { cont: add(4)(5), eff: null };
     },
+    eff: 0xc7867c9d,
   };
 };
 ---------------OUTPUT-------------------
-{ eff: 3347479709, cont: [Function: cont] }
+{ cont: [Function: cont], eff: 3347479709 }
 ----------------------------------------

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::BTreeMap};
 
 use crate::{
     Scope,
@@ -64,7 +64,7 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
                 let mut body = EcmaStatement::ReturnStatement(Box::new(EcmaReturnStatement {
                     argument: Some(EcmaExpression::ObjectLiteralExpression(Box::new(
                         EcmaObjectLiteralExpression {
-                            object: HashMap::from([
+                            object: BTreeMap::from([
                                 ("eff", EcmaExpression::NullExpression),
                                 ("cont", last_expr),
                             ]),
@@ -144,7 +144,7 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
                     if let Ty::EffOp(signature) = &reference.ty {
                         return Err(NeedsContinutation {
                             effect: EcmaObjectLiteralExpression {
-                                object: HashMap::from([(
+                                object: BTreeMap::from([(
                                     "eff",
                                     EcmaExpression::NumericLiteral(Box::new(ecma_effect_id(
                                         signature.effect,
