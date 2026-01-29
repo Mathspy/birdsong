@@ -152,9 +152,7 @@ impl fmt::Display for TestResult {
 
 {}:
 
-{}
-
-Accept? (y/n)",
+{}",
                     terminal::indented(content),
                     terminal::underline("Generated"),
                     terminal::indented(generated),
@@ -169,9 +167,7 @@ Accept? (y/n)",
 
 {}:
 
-{}
-
-Accept? (y/n)",
+{}",
                     terminal::indented(content),
                     terminal::underline("Errors"),
                     terminal::indented(errors),
@@ -477,7 +473,8 @@ fn result_thread(dir: PathBuf, receiver: mpsc::Receiver<(PathBuf, RunResult)>) -
                     terminal::underline("New test"),
                     test.strip_prefix(&dir).unwrap().display()
                 );
-                print!("{test_result}");
+                println!("{test_result}");
+                print!("Accept? (y/n)");
                 io::stdout().flush().unwrap();
 
                 (test_result, true)
@@ -493,7 +490,8 @@ fn result_thread(dir: PathBuf, receiver: mpsc::Receiver<(PathBuf, RunResult)>) -
                 );
                 println!("{old}\n");
                 println!("{}:", terminal::underline("New"));
-                print!("{new}");
+                println!("{new}");
+                print!("Accept? (y/n)");
                 io::stdout().flush().unwrap();
 
                 (new, false)
