@@ -338,7 +338,7 @@ fn run_tests(subcommand: Option<String>) -> ExitCode {
     let total_test_count = tests.len();
 
     let results = thread::scope(move |scope| {
-        let results = scope.spawn(move || result_thread(receiver));
+        let results = scope.spawn(move || result_thread(tests_dir, receiver));
 
         // This is a way for us to move the sender into the thread and still have directly access to
         // it. Without this line below we wouldn't be able to drop it as it would be stored on the
@@ -444,7 +444,7 @@ impl fmt::Display for ResultsSummary {
     }
 }
 
-fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSummary {
+fn result_thread(dir: PathBuf, receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSummary {
     let (stdin_sender, stdin_receiver) = mpsc::channel();
     thread::spawn(move || {
         let stdin = io::stdin();
@@ -472,7 +472,11 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
             RunResult::Untested(test_result) => {
                 terminal::clear_and_reset_cursor();
 
-                println!("{}:\n", terminal::underline("New test"));
+                println!(
+                    "{}: {}\n",
+                    terminal::underline("New test"),
+                    test.strip_prefix(&dir).unwrap().display()
+                );
                 print!("{test_result}");
                 io::stdout().flush().unwrap();
 
@@ -482,8 +486,9 @@ fn result_thread(receiver: mpsc::Receiver<(PathBuf, RunResult)>) -> ResultsSumma
                 terminal::clear_and_reset_cursor();
 
                 println!(
-                    "{}:\n{}:",
+                    "{}: {}\n{}:",
                     terminal::underline("Changed test result"),
+                    test.strip_prefix(&dir).unwrap().display(),
                     terminal::underline("Old")
                 );
                 println!("{old}\n");
