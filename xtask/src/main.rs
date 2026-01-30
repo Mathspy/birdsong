@@ -13,6 +13,7 @@ use std::{
 const RESULTS_SECTION_DELIMITER: &str = "----------------------------------------";
 const GENERATED_SECTION_DELIMITED: &str = "---------------GENERATED----------------";
 const OUTPUT_SECTION_DELIMITED: &str = "---------------OUTPUT-------------------";
+const EFFECT_SECTION_DELIMITED: &str = "---------------EFFECTS------------------";
 const ERRORS_SECTION_DELIMITED: &str = "---------------ERRORS-------------------";
 
 /// The orchestrator is an essential piece of running and testing Birdsong applications. The
@@ -26,7 +27,34 @@ const ERRORS_SECTION_DELIMITED: &str = "---------------ERRORS-------------------
 /// Orchestrators are also necessary to communicate between the host language/application and
 /// Birdsong. In the case of tests, we use them to get information out of the test as can be seen
 /// below
-const ECMA_ORCHESTRATOR: &str = "(() => console.log(test()))();";
+const ECMA_ORCHESTRATOR: &str = r#"(() => {
+    let cont = test;
+    while (true) {
+        let maybe_eff = cont();
+        cont = maybe_eff.cont;
+
+        // TODO:
+        // This next section is a hack until we emit information about what kind of program we
+        // generated _somewhere_
+        if (typeof maybe_eff.eff === "undefined") {
+            cont = maybe_eff;
+            break;
+        }
+        // end hack
+
+        if (maybe_eff.eff === 0xc7867c9d) {
+            const encoder = new TextEncoder();
+            const data = encoder.encode(`log(${maybe_eff.arg1})`);
+            Deno.stderr.writeSync(data);
+        } else if (maybe_eff.eff === null) {
+            break;
+        } else {
+            throw Error("unexpected effect " + maybe_eff.eff);
+        }
+    }
+
+    console.log(cont)
+})();"#;
 
 fn dir_from_root<P>(dir: P) -> PathBuf
 where
@@ -46,6 +74,7 @@ enum TestResult {
         content: String,
         generated: String,
         output: String,
+        effects: Option<String>,
     },
     Fail {
         content: String,
@@ -55,8 +84,8 @@ enum TestResult {
 
 impl TestResult {
     fn new(content: &str, result_section: &str) -> Self {
-        let generated_and_output = match result_section.split_once(GENERATED_SECTION_DELIMITED) {
-            Some(("\n", generated_and_output)) => generated_and_output.trim(),
+        let all_sections = match result_section.split_once(GENERATED_SECTION_DELIMITED) {
+            Some(("\n", all_sections)) => all_sections.trim(),
             _ => match result_section.split_once(ERRORS_SECTION_DELIMITED) {
                 Some(("\n", errors)) => {
                     return TestResult::Fail {
@@ -67,15 +96,24 @@ impl TestResult {
                 _ => todo!(),
             },
         };
-        let (generated, output) = match generated_and_output.split_once(OUTPUT_SECTION_DELIMITED) {
-            Some((generated, output)) => (generated.trim(), output.trim()),
-            _ => todo!(),
+        let (generated, output_and_maybe_effects) =
+            match all_sections.split_once(OUTPUT_SECTION_DELIMITED) {
+                Some((generated, output_and_maybe_effects)) => {
+                    (generated.trim(), output_and_maybe_effects)
+                }
+                _ => todo!(),
+            };
+        let (output, effects) = match output_and_maybe_effects.split_once(EFFECT_SECTION_DELIMITED)
+        {
+            Some((output, effects)) => (output.trim(), Some(effects.trim().to_owned())),
+            _ => (output_and_maybe_effects.trim(), None),
         };
 
         TestResult::Success {
             content: content.to_owned(),
             generated: generated.to_owned(),
             output: output.to_owned(),
+            effects,
         }
     }
 
@@ -85,23 +123,43 @@ impl TestResult {
                 content,
                 generated,
                 output,
-            } => format!(
-                "{}
-{}
+                effects,
+            } => {
+                use std::fmt::Write;
+
+                let mut snapshot = String::new();
+
+                let _ = write!(
+                    &mut snapshot,
+                    "{}
 {}
 {}
 {}
 {}
 {}
 ",
-                content.trim(),
-                RESULTS_SECTION_DELIMITER,
-                GENERATED_SECTION_DELIMITED,
-                generated.trim(),
-                OUTPUT_SECTION_DELIMITED,
-                output.trim(),
-                RESULTS_SECTION_DELIMITER
-            ),
+                    content.trim(),
+                    RESULTS_SECTION_DELIMITER,
+                    GENERATED_SECTION_DELIMITED,
+                    generated.trim(),
+                    OUTPUT_SECTION_DELIMITED,
+                    output.trim(),
+                );
+
+                if let Some(effects) = effects {
+                    let _ = write!(
+                        &mut snapshot,
+                        "{}
+{}
+",
+                        EFFECT_SECTION_DELIMITED, effects
+                    );
+                }
+
+                let _ = writeln!(&mut snapshot, "{}", RESULTS_SECTION_DELIMITER);
+
+                snapshot
+            }
             TestResult::Fail { content, errors } => format!(
                 "{}
 {}
@@ -141,6 +199,7 @@ impl fmt::Display for TestResult {
                 content,
                 generated,
                 output,
+                effects,
             } => {
                 write!(
                     f,
@@ -158,7 +217,20 @@ impl fmt::Display for TestResult {
                     terminal::indented(generated),
                     terminal::underline("Output"),
                     terminal::indented(output),
-                )
+                )?;
+
+                if let Some(effects) = effects {
+                    write!(
+                        f,
+                        "{}:
+
+{}",
+                        terminal::underline("Effects"),
+                        terminal::indented(effects)
+                    )?;
+                }
+
+                Ok(())
             }
             TestResult::Fail { content, errors } => {
                 write!(
@@ -244,6 +316,8 @@ fn run_test(test_content: &str) -> TestResult {
             errors: errors.trim_matches('\n').to_owned(),
         };
     }
+    let mut effect_output =
+        String::from_utf8(run_output.stderr).expect("birdsong stderr invalid utf8");
     let mut run_output =
         String::from_utf8(run_output.stdout).expect("birdsong stdout invalid utf8");
 
@@ -271,11 +345,17 @@ fn run_test(test_content: &str) -> TestResult {
     // trimming in place to save an allocation
     format_output.truncate(format_output.trim_end().len());
     run_output.truncate(run_output.trim_end().len());
+    effect_output.truncate(effect_output.trim_end().len());
 
     TestResult::Success {
         content: test_content.to_owned(),
         generated: format_output,
         output: run_output,
+        effects: if effect_output.is_empty() {
+            None
+        } else {
+            Some(effect_output)
+        },
     }
 }
 
