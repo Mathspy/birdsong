@@ -248,10 +248,7 @@ fn type_check_expr(
                                     errors.push(TypeError::ArgumentTypeMismatch {
                                         call: callee.span(),
                                         arg: arg_span,
-                                        expected: Ty {
-                                            kind: TyKind::Int,
-                                            span: Span::builtin(),
-                                        },
+                                        expected: *func_signature.arg,
                                         found: actual_type,
                                     });
                                 }
