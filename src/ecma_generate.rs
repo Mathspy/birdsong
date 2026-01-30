@@ -149,12 +149,21 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
                     {
                         return Err(NeedsContinutation {
                             effect: EcmaObjectLiteralExpression {
-                                object: BTreeMap::from([(
-                                    "eff",
-                                    EcmaExpression::NumericLiteral(Box::new(ecma_effect_id(
-                                        sig.effect,
-                                    ))),
-                                )]),
+                                object: BTreeMap::from([
+                                    (
+                                        "eff",
+                                        EcmaExpression::NumericLiteral(Box::new(ecma_effect_id(
+                                            sig.effect,
+                                        ))),
+                                    ),
+                                    (
+                                        "arg1",
+                                        generate_ecma_from_expr(
+                                            &function_call_expr.args[0],
+                                            scope,
+                                        )?,
+                                    ),
+                                ]),
                             },
                         });
                     }

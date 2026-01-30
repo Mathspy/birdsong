@@ -13,6 +13,7 @@ const add = (a) => (b) => a + b;
 
 const test = () => {
   return {
+    arg1: 42,
     cont: () => {
       return { cont: add(4)(5), eff: null };
     },
@@ -20,5 +21,7 @@ const test = () => {
   };
 };
 ---------------OUTPUT-------------------
-{ cont: [Function: cont], eff: 3347479709 }
+9
+---------------EFFECTS------------------
+log(42)
 ----------------------------------------
