@@ -1,0 +1,35 @@
+effect Console {
+    fn log(input: int) -> ();
+}
+
+fn test() -> int eff Console {
+    log(42);
+    log(67);
+
+    add(4, 5)
+}
+----------------------------------------
+---------------GENERATED----------------
+const add = (a) => (b) => a + b;
+
+const test = () => {
+  return {
+    arg1: 42,
+    cont: () => {
+      return {
+        arg1: 67,
+        cont: () => {
+          return { cont: add(4)(5), eff: null };
+        },
+        eff: 0xc7867c9d,
+      };
+    },
+    eff: 0xc7867c9d,
+  };
+};
+---------------OUTPUT-------------------
+9
+---------------EFFECTS------------------
+log(42)
+log(67)
+----------------------------------------
