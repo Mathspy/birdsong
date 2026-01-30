@@ -388,8 +388,10 @@ pub struct FuncSignature {
 pub enum TyKind {
     Unit,
     Int,
-    Fn(FuncSignature),
-    EffOp(FuncSignature),
+    Fn {
+        sig: FuncSignature,
+        is_effect_operation: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -563,67 +565,70 @@ impl FunctionSignature<Lowered> {
     fn as_ty(
         &self,
         types: &ConcurrentVec<Ty>,
-    ) -> Result<FuncSignature, ReferenceErrorInDefinition> {
+        is_effect_operation: bool,
+    ) -> Result<Ty, ReferenceErrorInDefinition> {
+        let return_type = types[self
+            .return_type
+            .info
+            .as_ref()
+            .ok_or(ReferenceErrorInDefinition)?
+            .0]
+            .clone();
+
         if self.args.items.is_empty() {
-            return Ok(FuncSignature {
-                arg: Box::new(Ty {
-                    kind: TyKind::Unit,
-                    span: self.return_type.span,
-                }),
-                return_type: Box::new(
-                    types[self
-                        .return_type
-                        .info
-                        .as_ref()
-                        .ok_or(ReferenceErrorInDefinition)?
-                        .0]
-                        .clone(),
-                ),
-                effect: match &self.effect {
-                    EffectKind::Total(_) => EffectId::total(),
-                    EffectKind::NonTotal(effect) => effect
-                        .as_ref()
-                        .map(|effect| effect.info.id)
-                        .map_err(|_| ReferenceErrorInDefinition)?,
+            return Ok(Ty {
+                kind: TyKind::Fn {
+                    is_effect_operation,
+                    sig: FuncSignature {
+                        arg: Box::new(Ty {
+                            kind: TyKind::Unit,
+                            span: self.return_type.span,
+                        }),
+                        return_type: Box::new(return_type),
+                        effect: match &self.effect {
+                            EffectKind::Total(_) => EffectId::total(),
+                            EffectKind::NonTotal(effect) => effect
+                                .as_ref()
+                                .map(|effect| effect.info.id)
+                                .map_err(|_| ReferenceErrorInDefinition)?,
+                        },
+                    },
                 },
+                span: self.span,
             });
         }
 
-        let ty = self
-            .args
-            .items
-            .iter()
-            .rfold(
-                self.return_type
-                    .info
-                    .as_ref()
-                    .map(|info| types[info.0].clone()),
-                |return_type, arg| match (return_type, &arg.ty.info) {
-                    (Some(return_type), Some(arg)) => {
-                        let arg_ty = types[arg.0].clone();
-                        Some(Ty {
-                            span: arg_ty.span,
-                            kind: TyKind::Fn(FuncSignature {
+        let mut ty = return_type;
+        for (arg_count, arg) in self.args.items.iter().rev().enumerate() {
+            match &arg.ty.info {
+                Some(arg) => {
+                    let arg_ty = types[arg.0].clone();
+                    ty = Ty {
+                        span: arg_ty.span,
+                        kind: TyKind::Fn {
+                            // Only the last call to an effect operation is an effect operation
+                            // Meaning currying an effect operation itself is just like calling any
+                            // regular old function
+                            is_effect_operation: arg_count == 0 && is_effect_operation,
+                            sig: FuncSignature {
                                 arg: Box::new(arg_ty),
-                                return_type: Box::new(return_type),
+                                return_type: Box::new(ty),
                                 effect: match &self.effect {
                                     EffectKind::Total(_) => EffectId::total(),
-                                    EffectKind::NonTotal(effect) => {
-                                        effect.as_ref().map(|effect| effect.info.id).ok()?
-                                    }
+                                    EffectKind::NonTotal(effect) => effect
+                                        .as_ref()
+                                        .map(|effect| effect.info.id)
+                                        .map_err(|_| ReferenceErrorInDefinition)?,
                                 },
-                            }),
-                        })
-                    }
-                    _ => None,
-                },
-            )
-            .ok_or(ReferenceErrorInDefinition)?;
-
-        match ty.kind {
-            TyKind::Fn(func_signature) => Ok(func_signature),
-            _ => unreachable!("we handled the case where Ty is just the return type above"),
+                            },
+                        },
+                    };
+                }
+                None => return Err(ReferenceErrorInDefinition),
+            };
         }
+
+        Ok(ty)
     }
 }
 
@@ -693,12 +698,11 @@ impl EffectDefinition<Lowered> {
 
         scope.push_reference(
             ast.operation.name.value,
-            ReferenceInfo::EffectOperationDefinition(signature.as_ty(&scope.types).map(|ty| {
-                scope.push_type(Ty {
-                    kind: TyKind::EffOp(ty),
-                    span: Span::new(ast.operation.name.span.start, signature.span.end),
-                })
-            })),
+            ReferenceInfo::EffectOperationDefinition(
+                signature
+                    .as_ty(&scope.types, true)
+                    .map(|ty| scope.push_type(ty)),
+            ),
         );
 
         EffectDefinition {
@@ -764,17 +768,12 @@ impl Hir<Lowered> {
 
                 stack.push_reference(
                     function.name.value,
-                    ReferenceInfo::FunctionDefinition(function.signature.as_ty(&stack.types).map(
-                        |ty| {
-                            stack.push_type(Ty {
-                                kind: TyKind::Fn(ty),
-                                span: Span::new(
-                                    function.name.span.start,
-                                    function.signature.span.end,
-                                ),
-                            })
-                        },
-                    )),
+                    ReferenceInfo::FunctionDefinition(
+                        function
+                            .signature
+                            .as_ty(&stack.types, false)
+                            .map(|ty| stack.push_type(ty)),
+                    ),
                 );
 
                 function

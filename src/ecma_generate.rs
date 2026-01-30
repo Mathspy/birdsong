@@ -141,13 +141,18 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
                 if let Expr::Reference(reference) = &function_call_expr.callee {
                     scope.mark_visited_function(reference.identifier.value);
 
-                    if let TyKind::EffOp(signature) = &reference.ty.kind {
+                    if let TyKind::Fn {
+                        sig,
+                        is_effect_operation,
+                    } = &reference.ty.kind
+                        && *is_effect_operation
+                    {
                         return Err(NeedsContinutation {
                             effect: EcmaObjectLiteralExpression {
                                 object: BTreeMap::from([(
                                     "eff",
                                     EcmaExpression::NumericLiteral(Box::new(ecma_effect_id(
-                                        signature.effect,
+                                        sig.effect,
                                     ))),
                                 )]),
                             },

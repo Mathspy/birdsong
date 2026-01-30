@@ -37,30 +37,36 @@ impl hir::OLDScope {
                     // cause of my confusion for so long. Types don't have to have an identifier AT ALL
                     interner.get_or_intern("TODO"),
                     hir::Ty {
-                        kind: TyKind::Fn(FuncSignature {
-                            arg: Box::new(hir::Ty {
-                                kind: TyKind::Int,
-                                // int type is builtin
-                                span: Span::builtin(),
-                            }),
-                            return_type: Box::new(hir::Ty {
-                                kind: TyKind::Fn(FuncSignature {
-                                    arg: Box::new(hir::Ty {
-                                        kind: TyKind::Int,
-                                        // int type is builtin
-                                        span: Span::builtin(),
-                                    }),
-                                    return_type: Box::new(hir::Ty {
-                                        kind: TyKind::Int,
-                                        // int type is builtin
-                                        span: Span::builtin(),
-                                    }),
-                                    effect: EffectId::total(),
+                        kind: TyKind::Fn {
+                            is_effect_operation: false,
+                            sig: FuncSignature {
+                                arg: Box::new(hir::Ty {
+                                    kind: TyKind::Int,
+                                    // int type is builtin
+                                    span: Span::builtin(),
                                 }),
-                                span: Span::builtin(),
-                            }),
-                            effect: EffectId::total(),
-                        }),
+                                return_type: Box::new(hir::Ty {
+                                    kind: TyKind::Fn {
+                                        is_effect_operation: false,
+                                        sig: FuncSignature {
+                                            arg: Box::new(hir::Ty {
+                                                kind: TyKind::Int,
+                                                // int type is builtin
+                                                span: Span::builtin(),
+                                            }),
+                                            return_type: Box::new(hir::Ty {
+                                                kind: TyKind::Int,
+                                                // int type is builtin
+                                                span: Span::builtin(),
+                                            }),
+                                            effect: EffectId::total(),
+                                        },
+                                    },
+                                    span: Span::builtin(),
+                                }),
+                                effect: EffectId::total(),
+                            },
+                        },
                         // add function's definition is builtin
                         span: Span::builtin(),
                     },

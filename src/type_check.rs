@@ -5,8 +5,8 @@ use lasso::ThreadedRodeo;
 
 use crate::{
     hir::{
-        Block, EffectKind, Expr, FuncSignature, Function, FunctionArgument, FunctionArguments,
-        FunctionCallExpr, FunctionSignature, HirType, Lowered, Reference, Stmt, Ty, TyKind, Typed,
+        Block, EffectKind, Expr, Function, FunctionArgument, FunctionArguments, FunctionCallExpr,
+        FunctionSignature, HirType, Lowered, Reference, Stmt, Ty, TyKind, Typed,
     },
     span::Span,
 };
@@ -28,23 +28,18 @@ impl fmt::Display for TyKind {
                     f.write_str("`int`")
                 }
             }
-            TyKind::Fn(FuncSignature {
-                arg,
-                return_type,
-                effect,
-            }) => {
+            TyKind::Fn { sig, .. } => {
                 f.write_str("`fn(")?;
-                write!(f, "{:#}", arg.kind)?;
+                write!(f, "{:#}", sig.arg.kind)?;
                 f.write_str(") -> ")?;
-                write!(f, "{:#}`", return_type.kind)?;
+                write!(f, "{:#}`", sig.return_type.kind)?;
 
-                if !effect.is_total() {
+                if !sig.effect.is_total() {
                     todo!()
                 }
 
                 Ok(())
             }
-            _ => todo!(),
         }
     }
 }
@@ -231,8 +226,13 @@ fn type_check_expr(
             let remainder = loop {
                 let span = function_type.span;
                 match (function_type.kind, args_types.next()) {
-                    (TyKind::Fn(func_signature), Some(arg_inferred_type))
-                    | (TyKind::EffOp(func_signature), Some(arg_inferred_type)) => {
+                    (
+                        TyKind::Fn {
+                            sig: func_signature,
+                            ..
+                        },
+                        Some(arg_inferred_type),
+                    ) => {
                         match arg_inferred_type {
                             Ok(arg) => {
                                 let actual_type = arg.ty();
