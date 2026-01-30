@@ -2,8 +2,8 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 use crate::{
     Scope,
-    hir::{EffectKind, Expr, Function, Hir, Stmt, Typed},
-    ty::{EffectId, Ty},
+    hir::{EffectKind, Expr, Function, Hir, Stmt, TyKind, Typed},
+    ty::EffectId,
 };
 
 use birdsong_ecma::{
@@ -141,7 +141,7 @@ pub fn generate_ecma(ast: Hir<Typed>, env: Scope) -> String {
                 if let Expr::Reference(reference) = &function_call_expr.callee {
                     scope.mark_visited_function(reference.identifier.value);
 
-                    if let Ty::EffOp(signature) = &reference.ty {
+                    if let TyKind::EffOp(signature) = &reference.ty.kind {
                         return Err(NeedsContinutation {
                             effect: EcmaObjectLiteralExpression {
                                 object: BTreeMap::from([(

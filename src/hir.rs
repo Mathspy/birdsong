@@ -7,12 +7,12 @@ use crate::{
     lex::InternedString,
     parse::{self, Ast, Identifier},
     span::Span,
-    ty::{EffectId, Ty},
+    ty::EffectId,
 };
 
 /// This will eventually be replaced by [`Scope`] as we finish working on this change
 pub struct OLDScope {
-    pub types: [(InternedString, TypeInfo); 2],
+    pub types: [(InternedString, Ty); 2],
     pub effects: HashMap<InternedString, Arc<EffectInfo>>,
     pub references: HashMap<InternedString, Arc<ReferenceInfo>>,
 }
@@ -34,7 +34,7 @@ pub struct ScopeStackNode {
 pub struct ScopeStack {
     node: Arc<ScopeStackNode>,
 
-    types: Arc<ConcurrentVec<TypeInfo>>,
+    types: Arc<ConcurrentVec<Ty>>,
 }
 
 struct ScopeStackIter<'a> {
@@ -54,7 +54,7 @@ impl<'a> Iterator for ScopeStackIter<'a> {
 }
 
 impl ScopeStack {
-    fn new(root: Scope, types: ConcurrentVec<TypeInfo>) -> Self {
+    fn new(root: Scope, types: ConcurrentVec<Ty>) -> Self {
         Self {
             node: Arc::new(ScopeStackNode {
                 previous: None,
@@ -64,7 +64,7 @@ impl ScopeStack {
         }
     }
 
-    fn end(self) -> Arc<ConcurrentVec<TypeInfo>> {
+    fn end(self) -> Arc<ConcurrentVec<Ty>> {
         self.types
     }
 
@@ -86,7 +86,7 @@ impl ScopeStack {
         }
     }
 
-    fn push_type(&self, info: TypeInfo) -> TypeId {
+    fn push_type(&self, info: Ty) -> TypeId {
         TypeId(self.types.push(info))
     }
 
@@ -206,7 +206,7 @@ impl ReferenceInfo {
 pub trait Stage {
     type ReferenceInfo: std::fmt::Debug + PartialEq + Clone;
     type TypeInfo: std::fmt::Debug + PartialEq + Clone;
-    type Type: std::fmt::Debug + PartialEq + Clone;
+    type Type: std::fmt::Debug + Clone;
     type Effect: std::fmt::Debug + PartialEq;
 }
 
@@ -255,7 +255,7 @@ impl Reference<Lowered> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct FunctionCallExpr<S: Stage> {
     pub callee: Expr<S>,
     pub args: Vec<Expr<S>>,
@@ -285,7 +285,7 @@ impl FunctionCallExpr<Lowered> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Expr<S: Stage> {
     UnitLit(UnitLitExpr),
     IntLit(IntLitExpr),
@@ -310,8 +310,14 @@ where
 impl Expr<Typed> {
     pub fn ty(&self) -> Ty {
         match self {
-            Expr::UnitLit(_) => Ty::Unit,
-            Expr::IntLit(_) => Ty::Int,
+            &Expr::UnitLit(UnitLitExpr { span }) => Ty {
+                kind: TyKind::Unit,
+                span,
+            },
+            &Expr::IntLit(IntLitExpr { span, .. }) => Ty {
+                kind: TyKind::Int,
+                span,
+            },
             Expr::Reference(hir_reference) => hir_reference.ty.clone(),
             Expr::FunctionCall(hir_function_call_expr) => hir_function_call_expr.ty.clone(),
         }
@@ -337,7 +343,7 @@ impl Expr<Lowered> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Stmt<S: Stage> {
     ExprStmt(Expr<S>),
 }
@@ -349,7 +355,7 @@ impl Stmt<Lowered> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Block<S: Stage> {
     pub stmts: Vec<Stmt<S>>,
     pub last_expr: Expr<S>,
@@ -367,6 +373,34 @@ impl Block<Lowered> {
             last_expr: Expr::from_ast(ast.last_expr, scope),
             span: ast.span,
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FuncSignature {
+    pub arg: Box<Ty>,
+    pub return_type: Box<Ty>,
+    pub effect: EffectId,
+}
+
+/// Currently includes built in types only
+#[derive(Clone, Debug, PartialEq)]
+pub enum TyKind {
+    Unit,
+    Int,
+    Fn(FuncSignature),
+    EffOp(FuncSignature),
+}
+
+#[derive(Clone, Debug)]
+pub struct Ty {
+    pub kind: TyKind,
+    pub span: Span,
+}
+
+impl PartialEq for Ty {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
     }
 }
 
@@ -390,15 +424,6 @@ impl TypeId {
     fn unit() -> TypeId {
         TypeId(0)
     }
-}
-
-/// This represents the original location where the type was defined as well as the actual value of
-/// the type
-#[derive(Debug, PartialEq, Clone)]
-pub struct TypeInfo {
-    pub value: Ty,
-
-    pub span: Span,
 }
 
 impl HirType<Lowered> {
@@ -537,11 +562,14 @@ impl FunctionSignature<Lowered> {
 
     fn as_ty(
         &self,
-        types: &ConcurrentVec<TypeInfo>,
-    ) -> Result<crate::ty::FuncSignature, ReferenceErrorInDefinition> {
+        types: &ConcurrentVec<Ty>,
+    ) -> Result<FuncSignature, ReferenceErrorInDefinition> {
         if self.args.items.is_empty() {
-            return Ok(crate::ty::FuncSignature {
-                arg: Box::new(Ty::Unit),
+            return Ok(FuncSignature {
+                arg: Box::new(Ty {
+                    kind: TyKind::Unit,
+                    span: self.return_type.span,
+                }),
                 return_type: Box::new(
                     types[self
                         .return_type
@@ -549,7 +577,6 @@ impl FunctionSignature<Lowered> {
                         .as_ref()
                         .ok_or(ReferenceErrorInDefinition)?
                         .0]
-                        .value
                         .clone(),
                 ),
                 effect: match &self.effect {
@@ -570,31 +597,37 @@ impl FunctionSignature<Lowered> {
                 self.return_type
                     .info
                     .as_ref()
-                    .map(|info| types[info.0].value.clone()),
+                    .map(|info| types[info.0].clone()),
                 |return_type, arg| match (return_type, &arg.ty.info) {
-                    (Some(return_type), Some(arg)) => Some(Ty::Fn(crate::ty::FuncSignature {
-                        arg: Box::new(types[arg.0].value.clone()),
-                        return_type: Box::new(return_type),
-                        effect: match &self.effect {
-                            EffectKind::Total(_) => EffectId::total(),
-                            EffectKind::NonTotal(effect) => {
-                                effect.as_ref().map(|effect| effect.info.id).ok()?
-                            }
-                        },
-                    })),
+                    (Some(return_type), Some(arg)) => {
+                        let arg_ty = types[arg.0].clone();
+                        Some(Ty {
+                            span: arg_ty.span,
+                            kind: TyKind::Fn(FuncSignature {
+                                arg: Box::new(arg_ty),
+                                return_type: Box::new(return_type),
+                                effect: match &self.effect {
+                                    EffectKind::Total(_) => EffectId::total(),
+                                    EffectKind::NonTotal(effect) => {
+                                        effect.as_ref().map(|effect| effect.info.id).ok()?
+                                    }
+                                },
+                            }),
+                        })
+                    }
                     _ => None,
                 },
             )
             .ok_or(ReferenceErrorInDefinition)?;
 
-        match ty {
-            Ty::Fn(func_signature) => Ok(func_signature),
+        match ty.kind {
+            TyKind::Fn(func_signature) => Ok(func_signature),
             _ => unreachable!("we handled the case where Ty is just the return type above"),
         }
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Function<S: Stage> {
     pub name: Identifier,
     pub signature: FunctionSignature<S>,
@@ -661,8 +694,8 @@ impl EffectDefinition<Lowered> {
         scope.push_reference(
             ast.operation.name.value,
             ReferenceInfo::EffectOperationDefinition(signature.as_ty(&scope.types).map(|ty| {
-                scope.push_type(TypeInfo {
-                    value: Ty::EffOp(ty),
+                scope.push_type(Ty {
+                    kind: TyKind::EffOp(ty),
                     span: Span::new(ast.operation.name.span.start, signature.span.end),
                 })
             })),
@@ -682,9 +715,9 @@ impl EffectDefinition<Lowered> {
 }
 
 /// This is the High-level Intermediate Representation of a Birdsong program
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Hir<S: Stage> {
-    pub types: Arc<[TypeInfo]>,
+    pub types: Arc<[Ty]>,
 
     pub effects: Vec<EffectDefinition<S>>,
     pub functions: Vec<Function<S>>,
@@ -695,8 +728,8 @@ pub struct Hir<S: Stage> {
 impl Hir<Lowered> {
     pub fn from_ast(ast: Ast, root: OLDScope) -> Hir<Lowered> {
         // We create the iterator from builtin types so that their ids can be known and stable
-        let types = [TypeInfo {
-            value: Ty::Unit,
+        let types = [Ty {
+            kind: TyKind::Unit,
             span: Span::builtin(),
         }]
         .into_iter()
@@ -733,8 +766,8 @@ impl Hir<Lowered> {
                     function.name.value,
                     ReferenceInfo::FunctionDefinition(function.signature.as_ty(&stack.types).map(
                         |ty| {
-                            stack.push_type(TypeInfo {
-                                value: Ty::Fn(ty),
+                            stack.push_type(Ty {
+                                kind: TyKind::Fn(ty),
                                 span: Span::new(
                                     function.name.span.start,
                                     function.signature.span.end,
@@ -751,7 +784,7 @@ impl Hir<Lowered> {
         let type_definitions = Arc::into_inner(stack.end())
             .expect("TODO")
             .into_iter()
-            .collect::<Arc<[TypeInfo]>>();
+            .collect::<Arc<[Ty]>>();
 
         Self {
             types: type_definitions,

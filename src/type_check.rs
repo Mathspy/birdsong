@@ -5,39 +5,38 @@ use lasso::ThreadedRodeo;
 
 use crate::{
     hir::{
-        Block, EffectKind, Expr, Function, FunctionArgument, FunctionArguments, FunctionCallExpr,
-        FunctionSignature, HirType, Lowered, Reference, Stmt, TypeInfo, Typed,
+        Block, EffectKind, Expr, FuncSignature, Function, FunctionArgument, FunctionArguments,
+        FunctionCallExpr, FunctionSignature, HirType, Lowered, Reference, Stmt, Ty, TyKind, Typed,
     },
     span::Span,
-    ty::{FuncSignature, Ty},
 };
 
-impl fmt::Display for Ty {
+impl fmt::Display for TyKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Ty::Unit => {
+            TyKind::Unit => {
                 if f.alternate() {
                     f.write_str("()")
                 } else {
                     f.write_str("`()` [unit type]")
                 }
             }
-            Ty::Int => {
+            TyKind::Int => {
                 if f.alternate() {
                     f.write_str("int")
                 } else {
                     f.write_str("`int`")
                 }
             }
-            Ty::Fn(FuncSignature {
+            TyKind::Fn(FuncSignature {
                 arg,
                 return_type,
                 effect,
             }) => {
                 f.write_str("`fn(")?;
-                write!(f, "{:#}", arg)?;
+                write!(f, "{:#}", arg.kind)?;
                 f.write_str(") -> ")?;
-                write!(f, "{:#}`", return_type)?;
+                write!(f, "{:#}`", return_type.kind)?;
 
                 if !effect.is_total() {
                     todo!()
@@ -89,7 +88,7 @@ impl TypeError {
             } => {
                 use fmt::Write;
 
-                let mut return_type_label = format!("expected {}", expected);
+                let mut return_type_label = format!("expected {}", expected.kind);
                 if *is_default {
                     let _ = write!(&mut return_type_label, " because of default return type");
                 }
@@ -97,7 +96,11 @@ impl TypeError {
                 Some(Box::new(
                     [
                         miette::LabeledSpan::new_primary_with_span(
-                            Some(format!("expected {expected}, found {found}")),
+                            Some(format!(
+                                "expected {expected}, found {found}",
+                                expected = expected.kind,
+                                found = found.kind
+                            )),
                             *found_span,
                         ),
                         miette::LabeledSpan::new_with_span(Some(return_type_label), *expected_span),
@@ -125,7 +128,11 @@ impl TypeError {
             } => Some(Box::new(
                 [
                     miette::LabeledSpan::new_primary_with_span(
-                        Some(format!("expected {expected} but found {found}")),
+                        Some(format!(
+                            "expected {expected} but found {found}",
+                            expected = expected.kind,
+                            found = found.kind
+                        )),
                         *arg,
                     ),
                     miette::LabeledSpan::new_with_span(
@@ -173,7 +180,7 @@ impl<'a> fmt::Display for TypeErrorDisplay<'a> {
 /// 3. Return the final type that we inferred it to be
 fn type_check_expr(
     expr: Expr<Lowered>,
-    types: &[TypeInfo],
+    types: &[Ty],
     errors: &ConcurrentVec<TypeError>,
 ) -> Result<Expr<Typed>, ()> {
     match expr {
@@ -184,7 +191,7 @@ fn type_check_expr(
                 let type_info = info.as_type_info()?;
 
                 Ok(Expr::Reference(Reference {
-                    ty: types[type_info.0].value.clone(),
+                    ty: types[type_info.0].clone(),
                     info,
                     identifier: reference.identifier,
                 }))
@@ -202,7 +209,7 @@ fn type_check_expr(
                         return Err(());
                     };
 
-                    let ty = types[info.as_type_info()?.0].value.clone();
+                    let ty = types[info.as_type_info()?.0].clone();
 
                     Expr::Reference(Reference {
                         info,
@@ -222,9 +229,10 @@ fn type_check_expr(
             let mut args = Vec::new();
             let mut function_type = callee.ty();
             let remainder = loop {
-                match (function_type, args_types.next()) {
-                    (Ty::Fn(func_signature), Some(arg_inferred_type))
-                    | (Ty::EffOp(func_signature), Some(arg_inferred_type)) => {
+                let span = function_type.span;
+                match (function_type.kind, args_types.next()) {
+                    (TyKind::Fn(func_signature), Some(arg_inferred_type))
+                    | (TyKind::EffOp(func_signature), Some(arg_inferred_type)) => {
                         match arg_inferred_type {
                             Ok(arg) => {
                                 let actual_type = arg.ty();
@@ -240,7 +248,10 @@ fn type_check_expr(
                                     errors.push(TypeError::ArgumentTypeMismatch {
                                         call: callee.span(),
                                         arg: arg_span,
-                                        expected: Ty::Int,
+                                        expected: Ty {
+                                            kind: TyKind::Int,
+                                            span: Span::builtin(),
+                                        },
                                         found: actual_type,
                                     });
                                 }
@@ -255,7 +266,7 @@ fn type_check_expr(
 
                         function_type = *func_signature.return_type;
                     }
-                    (ty, None) => break ty,
+                    (kind, None) => break Ty { kind, span },
                     (_, Some(_)) => todo!("too many arguments"),
                 }
             };
@@ -349,7 +360,7 @@ fn type_check_function_signature(
 /// 3. Type check all subexpressions inside the function
 pub fn type_check_function(
     function: Function<Lowered>,
-    types: &[TypeInfo],
+    types: &[Ty],
 ) -> Result<Function<Typed>, Box<ConcurrentVec<TypeError>>> {
     let errors = Box::new(ConcurrentVec::new());
 
@@ -371,7 +382,7 @@ pub fn type_check_function(
 
     let last_expr = type_check_expr(function.body.last_expr, types, &errors);
 
-    let return_type = &types[signature.return_type.info.0].value;
+    let return_type = &types[signature.return_type.info.0];
 
     let Ok(last_expr) = last_expr else {
         return Err(errors);

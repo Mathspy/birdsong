@@ -6,9 +6,9 @@ use papaya::HashMap;
 
 use crate::{
     Scope,
-    hir::{self, TypeId},
+    hir::{self, FuncSignature, TyKind, TypeId},
     span::Span,
-    ty::{EffectId, FuncSignature, Ty},
+    ty::EffectId,
 };
 
 impl Scope {
@@ -26,8 +26,8 @@ impl hir::OLDScope {
             types: [
                 (
                     interner.get_or_intern("int"),
-                    hir::TypeInfo {
-                        value: Ty::Int,
+                    hir::Ty {
+                        kind: TyKind::Int,
                         // int type is builtin
                         span: Span::builtin(),
                     },
@@ -36,14 +36,29 @@ impl hir::OLDScope {
                     // This is nonsense. This type doesn't have an identifier and this is the main
                     // cause of my confusion for so long. Types don't have to have an identifier AT ALL
                     interner.get_or_intern("TODO"),
-                    hir::TypeInfo {
-                        value: Ty::Fn(FuncSignature {
-                            arg: Box::new(Ty::Int),
-                            return_type: Box::new(Ty::Fn(FuncSignature {
-                                arg: Box::new(Ty::Int),
-                                return_type: Box::new(Ty::Int),
-                                effect: EffectId::total(),
-                            })),
+                    hir::Ty {
+                        kind: TyKind::Fn(FuncSignature {
+                            arg: Box::new(hir::Ty {
+                                kind: TyKind::Int,
+                                // int type is builtin
+                                span: Span::builtin(),
+                            }),
+                            return_type: Box::new(hir::Ty {
+                                kind: TyKind::Fn(FuncSignature {
+                                    arg: Box::new(hir::Ty {
+                                        kind: TyKind::Int,
+                                        // int type is builtin
+                                        span: Span::builtin(),
+                                    }),
+                                    return_type: Box::new(hir::Ty {
+                                        kind: TyKind::Int,
+                                        // int type is builtin
+                                        span: Span::builtin(),
+                                    }),
+                                    effect: EffectId::total(),
+                                }),
+                                span: Span::builtin(),
+                            }),
                             effect: EffectId::total(),
                         }),
                         // add function's definition is builtin

@@ -20,19 +20,3 @@ impl EffectId {
         u32::from_be_bytes([a, b, c, d])
     }
 }
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct FuncSignature {
-    pub arg: Box<Ty>,
-    pub return_type: Box<Ty>,
-    pub effect: EffectId,
-}
-
-/// Currently includes built in types only
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Ty {
-    Unit,
-    Int,
-    Fn(FuncSignature),
-    EffOp(FuncSignature),
-}
