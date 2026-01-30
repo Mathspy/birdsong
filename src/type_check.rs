@@ -6,7 +6,7 @@ use lasso::ThreadedRodeo;
 use crate::{
     hir::{
         Block, EffectKind, Expr, Function, FunctionArgument, FunctionArguments, FunctionCallExpr,
-        FunctionSignature, HirType, Lowered, Reference, Stmt, Typed,
+        FunctionSignature, HirType, Lowered, Reference, Stmt, TypeInfo, Typed,
     },
     span::Span,
     ty::{FuncSignature, Ty},
@@ -173,6 +173,7 @@ impl<'a> fmt::Display for TypeErrorDisplay<'a> {
 /// 3. Return the final type that we inferred it to be
 fn type_check_expr(
     expr: Expr<Lowered>,
+    types: &[TypeInfo],
     errors: &ConcurrentVec<TypeError>,
 ) -> Result<Expr<Typed>, ()> {
     match expr {
@@ -183,7 +184,7 @@ fn type_check_expr(
                 let type_info = info.as_type_info()?;
 
                 Ok(Expr::Reference(Reference {
-                    ty: type_info.value.clone(),
+                    ty: types[type_info.0].value.clone(),
                     info,
                     identifier: reference.identifier,
                 }))
@@ -201,7 +202,7 @@ fn type_check_expr(
                         return Err(());
                     };
 
-                    let ty = info.as_type_info()?.value.clone();
+                    let ty = types[info.as_type_info()?.0].value.clone();
 
                     Expr::Reference(Reference {
                         info,
@@ -209,13 +210,13 @@ fn type_check_expr(
                         identifier: reference.identifier,
                     })
                 }
-                expr @ Expr::FunctionCall(_) => type_check_expr(expr, errors)?,
+                expr @ Expr::FunctionCall(_) => type_check_expr(expr, types, errors)?,
             };
 
             let mut args_types = function_call_expr
                 .args
                 .into_iter()
-                .map(|expr| type_check_expr(expr, errors));
+                .map(|expr| type_check_expr(expr, types, errors));
 
             let mut has_errors = false;
             let mut args = Vec::new();
@@ -348,6 +349,7 @@ fn type_check_function_signature(
 /// 3. Type check all subexpressions inside the function
 pub fn type_check_function(
     function: Function<Lowered>,
+    types: &[TypeInfo],
 ) -> Result<Function<Typed>, Box<ConcurrentVec<TypeError>>> {
     let errors = Box::new(ConcurrentVec::new());
 
@@ -361,13 +363,15 @@ pub fn type_check_function(
         .stmts
         .into_iter()
         .map(|stmt| match stmt {
-            Stmt::ExprStmt(expr) => Ok::<_, ()>(Stmt::ExprStmt(type_check_expr(expr, &errors)?)),
+            Stmt::ExprStmt(expr) => {
+                Ok::<_, ()>(Stmt::ExprStmt(type_check_expr(expr, types, &errors)?))
+            }
         })
         .collect::<Result<Vec<Stmt<Typed>>, _>>();
 
-    let last_expr = type_check_expr(function.body.last_expr, &errors);
+    let last_expr = type_check_expr(function.body.last_expr, types, &errors);
 
-    let return_type = &signature.return_type.info.value;
+    let return_type = &types[signature.return_type.info.0].value;
 
     let Ok(last_expr) = last_expr else {
         return Err(errors);

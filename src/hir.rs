@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use boxcar::Vec as ConcurrentVec;
 use papaya::HashMap;
 
 use crate::{
@@ -9,9 +10,16 @@ use crate::{
     ty::{EffectId, Ty},
 };
 
+/// This will eventually be replaced by [`Scope`] as we finish working on this change
+pub struct OLDScope {
+    pub types: [(InternedString, TypeInfo); 2],
+    pub effects: HashMap<InternedString, Arc<EffectInfo>>,
+    pub references: HashMap<InternedString, Arc<ReferenceInfo>>,
+}
+
 #[derive(Debug, Default)]
-pub struct Scope {
-    pub types: HashMap<InternedString, Arc<TypeInfo>>,
+struct Scope {
+    pub types: HashMap<InternedString, TypeId>,
     pub effects: HashMap<InternedString, Arc<EffectInfo>>,
     pub references: HashMap<InternedString, Arc<ReferenceInfo>>,
 }
@@ -25,6 +33,8 @@ pub struct ScopeStackNode {
 #[derive(Debug)]
 pub struct ScopeStack {
     node: Arc<ScopeStackNode>,
+
+    types: Arc<ConcurrentVec<TypeInfo>>,
 }
 
 struct ScopeStackIter<'a> {
@@ -44,13 +54,18 @@ impl<'a> Iterator for ScopeStackIter<'a> {
 }
 
 impl ScopeStack {
-    pub fn new(root: Scope) -> Self {
+    fn new(root: Scope, types: ConcurrentVec<TypeInfo>) -> Self {
         Self {
             node: Arc::new(ScopeStackNode {
                 previous: None,
                 current: root,
             }),
+            types: Arc::new(types),
         }
+    }
+
+    fn end(self) -> Arc<ConcurrentVec<TypeInfo>> {
+        self.types
     }
 
     fn iter(&self) -> ScopeStackIter<'_> {
@@ -63,19 +78,21 @@ impl ScopeStack {
             node: Arc::new(ScopeStackNode {
                 previous: Some(ScopeStack {
                     node: Arc::clone(&self.node),
+                    types: Arc::clone(&self.types),
                 }),
                 current: Scope::default(),
             }),
+            types: Arc::clone(&self.types),
         }
     }
 
-    fn get_type(&self, identifier: InternedString) -> Option<Arc<TypeInfo>> {
-        self.iter().find_map(|scope| {
-            scope
-                .types
-                .get(&identifier, &scope.types.guard())
-                .map(Arc::clone)
-        })
+    fn push_type(&self, info: TypeInfo) -> TypeId {
+        TypeId(self.types.push(info))
+    }
+
+    fn get_type(&self, identifier: InternedString) -> Option<TypeId> {
+        self.iter()
+            .find_map(|scope| scope.types.get(&identifier, &scope.types.guard()).copied())
     }
 
     fn get_effect(&self, identifier: InternedString) -> Option<Arc<EffectInfo>> {
@@ -168,20 +185,20 @@ impl From<ReferenceErrorInDefinition> for () {
 // Yeah we need to get rid of this lol
 #[derive(Debug, PartialEq)]
 pub enum ReferenceInfo {
-    FunctionDefinition(Result<Arc<TypeInfo>, ReferenceErrorInDefinition>),
-    EffectOperationDefinition(Result<Arc<TypeInfo>, ReferenceErrorInDefinition>),
-    ArgumentDefinition(Arc<TypeInfo>),
+    FunctionDefinition(Result<TypeId, ReferenceErrorInDefinition>),
+    EffectOperationDefinition(Result<TypeId, ReferenceErrorInDefinition>),
+    ArgumentDefinition(TypeId),
 }
 
 impl ReferenceInfo {
-    pub fn as_type_info(&self) -> Result<&TypeInfo, ReferenceErrorInDefinition> {
+    pub fn as_type_info(&self) -> Result<&TypeId, ReferenceErrorInDefinition> {
         match self {
-            ReferenceInfo::FunctionDefinition(type_definition)
-            | ReferenceInfo::EffectOperationDefinition(type_definition) => match *type_definition {
-                Ok(ref x) => Ok(x.as_ref()),
+            ReferenceInfo::FunctionDefinition(result)
+            | ReferenceInfo::EffectOperationDefinition(result) => match result {
+                Ok(id) => Ok(id),
                 Err(_) => Err(ReferenceErrorInDefinition),
             },
-            ReferenceInfo::ArgumentDefinition(type_definition) => Ok(type_definition),
+            ReferenceInfo::ArgumentDefinition(id) => Ok(id),
         }
     }
 }
@@ -203,7 +220,7 @@ impl Stage for Lowered {
     ///
     /// This leaves lowering to be an errorless stage
     type ReferenceInfo = Option<Arc<ReferenceInfo>>;
-    type TypeInfo = Option<Arc<TypeInfo>>;
+    type TypeInfo = Option<TypeId>;
     type Type = ();
     // TODO: Better error please
     type Effect = Result<Effect, ()>;
@@ -214,7 +231,7 @@ pub enum Typed {}
 
 impl Stage for Typed {
     type ReferenceInfo = Arc<ReferenceInfo>;
-    type TypeInfo = Arc<TypeInfo>;
+    type TypeInfo = TypeId;
     type Type = Ty;
     type Effect = Effect;
 }
@@ -365,9 +382,19 @@ pub struct HirType<S: Stage> {
     pub identifier_or_builtin: Result<InternedString, &'static str>,
 }
 
+// TODO: the field in this is only public temporarily
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypeId(pub usize);
+
+impl TypeId {
+    fn unit() -> TypeId {
+        TypeId(0)
+    }
+}
+
 /// This represents the original location where the type was defined as well as the actual value of
 /// the type
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct TypeInfo {
     pub value: Ty,
 
@@ -378,11 +405,7 @@ impl HirType<Lowered> {
     fn from_ast(ast: parse::Type, scope: &ScopeStack) -> Self {
         match ast {
             parse::Type::Unit(span) => HirType {
-                info: Some(Arc::new(TypeInfo {
-                    value: Ty::Unit,
-                    // unit type is builtin
-                    span: Span::builtin(),
-                })),
+                info: Some(TypeId::unit()),
                 span,
                 identifier_or_builtin: Err("()"),
             },
@@ -458,11 +481,7 @@ impl FunctionSignature<Lowered> {
             Some(ty) => (HirType::from_ast(ty, scope), false),
             None => (
                 HirType {
-                    info: Some(Arc::new(TypeInfo {
-                        value: Ty::Unit,
-                        // unit type is builtin
-                        span: Span::builtin(),
-                    })),
+                    info: Some(TypeId::unit()),
                     span: Span::new(ast.args.span.end, ast.args.span.end + 1),
                     identifier_or_builtin: Err("()"),
                 },
@@ -478,10 +497,8 @@ impl FunctionSignature<Lowered> {
                 let ty = HirType::from_ast(item.ty, scope);
 
                 if let Some(info) = &ty.info {
-                    scope.push_reference(
-                        item.ident.value,
-                        ReferenceInfo::ArgumentDefinition(Arc::clone(info)),
-                    );
+                    scope
+                        .push_reference(item.ident.value, ReferenceInfo::ArgumentDefinition(*info));
                 }
 
                 FunctionArgument {
@@ -518,15 +535,20 @@ impl FunctionSignature<Lowered> {
         }
     }
 
-    fn as_ty(&self) -> Result<crate::ty::FuncSignature, ReferenceErrorInDefinition> {
+    fn as_ty(
+        &self,
+        types: &ConcurrentVec<TypeInfo>,
+    ) -> Result<crate::ty::FuncSignature, ReferenceErrorInDefinition> {
         if self.args.items.is_empty() {
             return Ok(crate::ty::FuncSignature {
                 arg: Box::new(Ty::Unit),
                 return_type: Box::new(
-                    self.return_type
+                    types[self
+                        .return_type
                         .info
                         .as_ref()
                         .ok_or(ReferenceErrorInDefinition)?
+                        .0]
                         .value
                         .clone(),
                 ),
@@ -548,10 +570,10 @@ impl FunctionSignature<Lowered> {
                 self.return_type
                     .info
                     .as_ref()
-                    .map(|info| info.value.clone()),
+                    .map(|info| types[info.0].value.clone()),
                 |return_type, arg| match (return_type, &arg.ty.info) {
                     (Some(return_type), Some(arg)) => Some(Ty::Fn(crate::ty::FuncSignature {
-                        arg: Box::new(arg.value.clone()),
+                        arg: Box::new(types[arg.0].value.clone()),
                         return_type: Box::new(return_type),
                         effect: match &self.effect {
                             EffectKind::Total(_) => EffectId::total(),
@@ -638,8 +660,8 @@ impl EffectDefinition<Lowered> {
 
         scope.push_reference(
             ast.operation.name.value,
-            ReferenceInfo::EffectOperationDefinition(signature.as_ty().map(|ty| {
-                Arc::new(TypeInfo {
+            ReferenceInfo::EffectOperationDefinition(signature.as_ty(&scope.types).map(|ty| {
+                scope.push_type(TypeInfo {
                     value: Ty::EffOp(ty),
                     span: Span::new(ast.operation.name.span.start, signature.span.end),
                 })
@@ -662,6 +684,8 @@ impl EffectDefinition<Lowered> {
 /// This is the High-level Intermediate Representation of a Birdsong program
 #[derive(Debug, PartialEq)]
 pub struct Hir<S: Stage> {
+    pub types: Arc<[TypeInfo]>,
+
     pub effects: Vec<EffectDefinition<S>>,
     pub functions: Vec<Function<S>>,
 
@@ -669,35 +693,70 @@ pub struct Hir<S: Stage> {
 }
 
 impl Hir<Lowered> {
-    pub fn from_ast(ast: Ast, scope: &ScopeStack) -> Hir<Lowered> {
-        Self {
-            effects: ast
-                .effects
-                .into_iter()
-                .map(|effect| EffectDefinition::from_ast(effect, scope))
-                .collect(),
-            functions: ast
-                .functions
-                .into_iter()
-                .map(|function| {
-                    let function = Function::from_ast(function, scope);
+    pub fn from_ast(ast: Ast, root: OLDScope) -> Hir<Lowered> {
+        // We create the iterator from builtin types so that their ids can be known and stable
+        let types = [TypeInfo {
+            value: Ty::Unit,
+            span: Span::builtin(),
+        }]
+        .into_iter()
+        .collect::<ConcurrentVec<_>>();
 
-                    scope.push_reference(
-                        function.name.value,
-                        ReferenceInfo::FunctionDefinition(function.signature.as_ty().map(|ty| {
-                            Arc::new(TypeInfo {
+        let root = Scope {
+            types: root
+                .types
+                .into_iter()
+                .map(|(ident, info)| {
+                    let index = types.push(info);
+                    (ident, TypeId(index))
+                })
+                .collect::<HashMap<InternedString, TypeId>>(),
+            effects: root.effects,
+            references: root.references,
+        };
+
+        let stack = ScopeStack::new(root, types);
+
+        let effects = ast
+            .effects
+            .into_iter()
+            .map(|effect| EffectDefinition::from_ast(effect, &stack))
+            .collect();
+
+        let functions = ast
+            .functions
+            .into_iter()
+            .map(|function| {
+                let function = Function::from_ast(function, &stack);
+
+                stack.push_reference(
+                    function.name.value,
+                    ReferenceInfo::FunctionDefinition(function.signature.as_ty(&stack.types).map(
+                        |ty| {
+                            stack.push_type(TypeInfo {
                                 value: Ty::Fn(ty),
                                 span: Span::new(
                                     function.name.span.start,
                                     function.signature.span.end,
                                 ),
                             })
-                        })),
-                    );
+                        },
+                    )),
+                );
 
-                    function
-                })
-                .collect(),
+                function
+            })
+            .collect();
+
+        let type_definitions = Arc::into_inner(stack.end())
+            .expect("TODO")
+            .into_iter()
+            .collect::<Arc<[TypeInfo]>>();
+
+        Self {
+            types: type_definitions,
+            effects,
+            functions,
             span: ast.span,
         }
     }
