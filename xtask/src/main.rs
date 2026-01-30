@@ -44,7 +44,7 @@ const ECMA_ORCHESTRATOR: &str = r#"(() => {
 
         if (maybe_eff.eff === 0xc7867c9d) {
             const encoder = new TextEncoder();
-            const data = encoder.encode(`log(${maybe_eff.arg1})`);
+            const data = encoder.encode(`log(${maybe_eff.arg1})\n`);
             Deno.stderr.writeSync(data);
         } else if (maybe_eff.eff === null) {
             break;
