@@ -673,6 +673,16 @@ impl Function<Lowered> {
 
         let signature = FunctionSignature::from_ast(ast.signature, &function_scope);
 
+        context.push_reference(
+            ast.name.value,
+            ReferenceInfo {
+                ty: signature
+                    .as_ty(&context.types, false)
+                    .map(|ty| context.push_type(ty)),
+                _source: ReferenceInfoSource::Function,
+            },
+        );
+
         Self {
             name: ast.name,
             signature,
@@ -809,22 +819,7 @@ impl Hir<Lowered> {
         let functions = ast
             .functions
             .into_iter()
-            .map(|function| {
-                let function = Function::from_ast(function, &context);
-
-                context.push_reference(
-                    function.name.value,
-                    ReferenceInfo {
-                        ty: function
-                            .signature
-                            .as_ty(&context.types, false)
-                            .map(|ty| context.push_type(ty)),
-                        _source: ReferenceInfoSource::Function,
-                    },
-                );
-
-                function
-            })
+            .map(|function| Function::from_ast(function, &context))
             .collect();
 
         let type_definitions = Arc::into_inner(context.end())
