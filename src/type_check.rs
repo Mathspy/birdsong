@@ -226,7 +226,7 @@ fn type_check_expr(
         Expr::IntLit(int_lit_expr) => Ok(Expr::IntLit(int_lit_expr)),
         Expr::Reference(reference) => match reference.info {
             Some(info) => {
-                let type_info = info.as_type_info()?;
+                let type_info = info.ty?;
 
                 Ok(Expr::Reference(Reference {
                     ty: types[type_info.0].clone(),
@@ -247,7 +247,7 @@ fn type_check_expr(
                         return Err(());
                     };
 
-                    let ty = types[info.as_type_info()?.0].clone();
+                    let ty = types[info.ty?.0].clone();
 
                     Expr::Reference(Reference {
                         info,

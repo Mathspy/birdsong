@@ -13,14 +13,14 @@ use crate::{
 /// This will eventually be replaced by [`Scope`] as we finish working on this change
 pub struct OLDScope {
     pub types: [(InternedString, Ty); 2],
-    pub references: HashMap<InternedString, Arc<ReferenceInfo>>,
+    pub references: HashMap<InternedString, ReferenceInfo>,
 }
 
 #[derive(Debug, Default)]
 struct Scope {
     pub types: HashMap<InternedString, TypeId>,
     pub effects: HashMap<InternedString, EffectId>,
-    pub references: HashMap<InternedString, Arc<ReferenceInfo>>,
+    pub references: HashMap<InternedString, ReferenceInfo>,
 }
 
 #[derive(Debug)]
@@ -128,12 +128,12 @@ impl AstLoweringContext {
         id
     }
 
-    pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<ReferenceInfo>> {
+    pub fn get_reference(&self, identifier: InternedString) -> Option<ReferenceInfo> {
         self.iter_stack().find_map(|scope| {
             scope
                 .references
                 .get(&identifier, &scope.references.guard())
-                .map(Arc::clone)
+                .copied()
         })
     }
 
@@ -143,7 +143,7 @@ impl AstLoweringContext {
             .current
             .references
             .pin()
-            .insert(identifier, Arc::new(info));
+            .insert(identifier, info);
     }
 }
 
@@ -189,33 +189,24 @@ impl UnitLitExpr {
 /// tell what the type of add_5 actually is because inside of it is an invalid reference (`intz`;
 /// a typo). Type checking should report this error when it checks the function itself (`add_5`) so
 /// elsewhere this error can be safely ignored
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub struct ReferenceErrorInDefinition;
 
 impl From<ReferenceErrorInDefinition> for () {
     fn from(_: ReferenceErrorInDefinition) -> Self {}
 }
 
-// TODO: I am starting to wonder if the different types of info will ever matter...
-// Yeah we need to get rid of this lol
-#[derive(Debug, PartialEq)]
-pub enum ReferenceInfo {
-    FunctionDefinition(Result<TypeId, ReferenceErrorInDefinition>),
-    EffectOperationDefinition(Result<TypeId, ReferenceErrorInDefinition>),
-    ArgumentDefinition(TypeId),
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum ReferenceInfoSource {
+    Function,
+    EffectOperation,
+    Argument,
 }
 
-impl ReferenceInfo {
-    pub fn as_type_info(&self) -> Result<&TypeId, ReferenceErrorInDefinition> {
-        match self {
-            ReferenceInfo::FunctionDefinition(result)
-            | ReferenceInfo::EffectOperationDefinition(result) => match result {
-                Ok(id) => Ok(id),
-                Err(_) => Err(ReferenceErrorInDefinition),
-            },
-            ReferenceInfo::ArgumentDefinition(id) => Ok(id),
-        }
-    }
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct ReferenceInfo {
+    pub ty: Result<TypeId, ReferenceErrorInDefinition>,
+    pub _source: ReferenceInfoSource,
 }
 
 pub trait Stage {
@@ -234,7 +225,7 @@ impl Stage for Lowered {
     /// resolved with the rest of the type checking errors.
     ///
     /// This leaves lowering to be an errorless stage
-    type ReferenceInfo = Option<Arc<ReferenceInfo>>;
+    type ReferenceInfo = Option<ReferenceInfo>;
     type TypeInfo = Option<TypeId>;
     type Type = ();
     // TODO: Better error please
@@ -245,7 +236,7 @@ impl Stage for Lowered {
 pub enum Typed {}
 
 impl Stage for Typed {
-    type ReferenceInfo = Arc<ReferenceInfo>;
+    type ReferenceInfo = ReferenceInfo;
     type TypeInfo = TypeId;
     type Type = Ty;
     type Effect = Effect;
@@ -536,9 +527,14 @@ impl FunctionSignature<Lowered> {
             .map(|item| {
                 let ty = HirType::from_ast(item.ty, context);
 
-                if let Some(info) = &ty.info {
-                    context
-                        .push_reference(item.ident.value, ReferenceInfo::ArgumentDefinition(*info));
+                if let Some(id) = &ty.info {
+                    context.push_reference(
+                        item.ident.value,
+                        ReferenceInfo {
+                            ty: Ok(*id),
+                            _source: ReferenceInfoSource::Argument,
+                        },
+                    );
                 }
 
                 FunctionArgument {
@@ -726,11 +722,12 @@ impl EffectDefinition<Lowered> {
 
         context.push_reference(
             ast.operation.name.value,
-            ReferenceInfo::EffectOperationDefinition(
-                signature
+            ReferenceInfo {
+                ty: signature
                     .as_ty(&context.types, true)
                     .map(|ty| context.push_type(ty)),
-            ),
+                _source: ReferenceInfoSource::EffectOperation,
+            },
         );
 
         EffectDefinition {
@@ -797,12 +794,13 @@ impl Hir<Lowered> {
 
                 context.push_reference(
                     function.name.value,
-                    ReferenceInfo::FunctionDefinition(
-                        function
+                    ReferenceInfo {
+                        ty: function
                             .signature
                             .as_ty(&context.types, false)
                             .map(|ty| context.push_type(ty)),
-                    ),
+                        _source: ReferenceInfoSource::Function,
+                    },
                 );
 
                 function

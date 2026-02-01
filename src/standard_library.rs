@@ -6,7 +6,7 @@ use papaya::HashMap;
 
 use crate::{
     Scope,
-    hir::{self, FuncSignature, TyKind, TypeId},
+    hir::{self, FuncSignature, ReferenceInfoSource, TyKind, TypeId},
     span::Span,
     ty::EffectId,
 };
@@ -74,7 +74,10 @@ impl hir::OLDScope {
             ],
             references: HashMap::from([(
                 interner.get_or_intern("add"),
-                Arc::new(hir::ReferenceInfo::FunctionDefinition(Ok(TypeId(2)))),
+                hir::ReferenceInfo {
+                    ty: Ok(TypeId(2)),
+                    _source: ReferenceInfoSource::Function,
+                },
             )]),
         }
     }
