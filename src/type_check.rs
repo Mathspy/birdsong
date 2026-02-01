@@ -219,7 +219,7 @@ fn type_check_expr(
     expr: Expr<Lowered>,
     types: &[Ty],
     errors: &ConcurrentVec<TypeError>,
-    effects: &HashMap<EffectId, (EffectId, Span)>,
+    effects: &HashMap<EffectId, Span>,
 ) -> Result<Expr<Typed>, ()> {
     match expr {
         Expr::UnitLit(unit_lit_expr) => Ok(Expr::UnitLit(unit_lit_expr)),
@@ -307,10 +307,9 @@ fn type_check_expr(
                         if !func_signature.effect.is_total() {
                             // If the effect is already in the map we can just ignore it we only
                             // need one span for the error cause
-                            let _ = effects.pin().try_insert(
-                                func_signature.effect,
-                                (func_signature.effect, function_call_expr.span),
-                            );
+                            let _ = effects
+                                .pin()
+                                .try_insert(func_signature.effect, function_call_expr.span);
                         }
 
                         function_type = *func_signature.return_type;
@@ -459,7 +458,7 @@ fn type_check_function(
 
     if !effects.is_empty() {
         let guard = effects.guard();
-        let (effect, span) = effects.values(&guard).next().unwrap();
+        let (effect, span) = effects.iter(&guard).next().unwrap();
         errors.push(TypeError::FunctionMissingEffect {
             caused_by_call: *span,
             effect: effect_defs[effect.0].name,
