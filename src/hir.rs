@@ -29,6 +29,7 @@ pub struct ScopeStackNode {
     current: Scope,
 }
 
+/// This is a stack with data sharing that tracks scopes during AST lowering
 #[derive(Debug)]
 pub struct ScopeStack {
     node: Arc<ScopeStackNode>,
@@ -50,6 +51,7 @@ impl<'a> Iterator for ScopeStackIter<'a> {
     }
 }
 
+/// The context needed to lower the AST into an HIR
 #[derive(Debug)]
 struct AstLoweringContext {
     stack: ScopeStack,
