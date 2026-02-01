@@ -358,11 +358,11 @@ fn type_check_function_signature(
         .args
         .items
         .into_iter()
-        .filter_map(|arg| match arg.ty.info {
-            Ok(info) => Some(FunctionArgument::<Typed> {
+        .filter_map(|arg| match arg.ty.id {
+            Ok(id) => Some(FunctionArgument::<Typed> {
                 identifier: arg.identifier,
                 ty: HirType {
-                    info,
+                    id,
                     span: arg.ty.span,
                     identifier_or_builtin: arg.ty.identifier_or_builtin,
                 },
@@ -377,7 +377,7 @@ fn type_check_function_signature(
         })
         .collect::<Vec<_>>();
 
-    let return_type = match signature.return_type.info {
+    let return_type = match signature.return_type.id {
         Ok(return_type) => return_type,
         Err(ReferenceErrorInDefinition) => {
             errors.push(TypeError::UnknownType {
@@ -405,7 +405,7 @@ fn type_check_function_signature(
             span: signature.args.span,
         },
         return_type: HirType {
-            info: return_type,
+            id: return_type,
             span: signature.return_type.span,
             identifier_or_builtin: signature.return_type.identifier_or_builtin,
         },
@@ -458,7 +458,7 @@ fn type_check_function<'hir>(
 
     let signature = signature?;
 
-    let return_type = &context.types[signature.return_type.info.0];
+    let return_type = &context.types[signature.return_type.id.0];
 
     let last_expr = last_expr?;
 

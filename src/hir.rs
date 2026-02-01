@@ -203,13 +203,13 @@ pub enum ReferenceInfoSource {
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct ReferenceInfo<S: Stage> {
-    pub ty: S::TypeInfo,
+    pub ty: S::TypeId,
     pub _source: ReferenceInfoSource,
 }
 
 pub trait Stage {
     type ReferenceInfo: std::fmt::Debug + PartialEq + Clone;
-    type TypeInfo: std::fmt::Debug + PartialEq + Clone;
+    type TypeId: std::fmt::Debug + PartialEq + Clone;
     type Type: std::fmt::Debug + Clone;
     type Effect: std::fmt::Debug + PartialEq;
 }
@@ -224,7 +224,7 @@ impl Stage for Lowered {
     ///
     /// This leaves lowering to be an errorless stage
     type ReferenceInfo = Option<ReferenceInfo<Lowered>>;
-    type TypeInfo = Result<TypeId, ReferenceErrorInDefinition>;
+    type TypeId = Result<TypeId, ReferenceErrorInDefinition>;
     type Type = ();
     // TODO: Better error please
     type Effect = Result<Effect, ()>;
@@ -235,7 +235,7 @@ pub enum Typed {}
 
 impl Stage for Typed {
     type ReferenceInfo = ReferenceInfo<Typed>;
-    type TypeInfo = TypeId;
+    type TypeId = TypeId;
     type Type = Ty;
     type Effect = Effect;
 }
@@ -415,7 +415,7 @@ impl PartialEq for Ty {
 
 #[derive(Debug, PartialEq)]
 pub struct HirType<S: Stage> {
-    pub info: S::TypeInfo,
+    pub id: S::TypeId,
 
     /// The span of the literal or identifier or expression with that particular type
     pub span: Span,
@@ -439,19 +439,15 @@ impl HirType<Lowered> {
     fn from_ast(ast: parse::Type, context: &AstLoweringContext) -> Self {
         match ast {
             parse::Type::Unit(span) => HirType {
-                info: Ok(TypeId::unit()),
+                id: Ok(TypeId::unit()),
                 span,
                 identifier_or_builtin: Err("()"),
             },
-            parse::Type::Ident(Identifier { value, span }) => {
-                let info = context.get_type(value).ok_or(ReferenceErrorInDefinition);
-
-                HirType {
-                    info,
-                    span,
-                    identifier_or_builtin: Ok(value),
-                }
-            }
+            parse::Type::Ident(Identifier { value, span }) => HirType {
+                id: context.get_type(value).ok_or(ReferenceErrorInDefinition),
+                span,
+                identifier_or_builtin: Ok(value),
+            },
         }
     }
 }
@@ -527,7 +523,7 @@ impl FunctionSignature<Lowered> {
             Some(ty) => (HirType::from_ast(ty, context), false),
             None => (
                 HirType {
-                    info: Ok(TypeId::unit()),
+                    id: Ok(TypeId::unit()),
                     span: Span::new(ast.args.span.end, ast.args.span.end + 1),
                     identifier_or_builtin: Err("()"),
                 },
@@ -542,7 +538,7 @@ impl FunctionSignature<Lowered> {
             .map(|item| {
                 let ty = HirType::from_ast(item.ty, context);
 
-                if let Ok(id) = &ty.info {
+                if let Ok(id) = &ty.id {
                     context.push_reference(
                         item.ident.value,
                         ReferenceInfo {
@@ -591,7 +587,7 @@ impl FunctionSignature<Lowered> {
         types: &ConcurrentVec<Ty>,
         is_effect_operation: bool,
     ) -> Result<Ty, ReferenceErrorInDefinition> {
-        let return_type = types[self.return_type.info?.0].clone();
+        let return_type = types[self.return_type.id?.0].clone();
 
         if self.args.items.is_empty() {
             return Ok(Ty {
@@ -618,7 +614,7 @@ impl FunctionSignature<Lowered> {
 
         let mut ty = return_type;
         for (arg_count, arg) in self.args.items.iter().rev().enumerate() {
-            let id = arg.ty.info?;
+            let id = arg.ty.id?;
 
             let arg_ty = types[id.0].clone();
 
