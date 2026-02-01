@@ -82,7 +82,7 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
             })
             .collect::<Vec<_>>()
     })?;
-    let hir = Hir::from_ast(ast, hir::OLDScope::standard_library(Arc::clone(&interner)));
+    let hir = Hir::from_ast(ast, hir::RootScope::standard_library(Arc::clone(&interner)));
     let env = Scope::standard_library(Arc::clone(&interner));
 
     let typed_hir = type_check_hir(hir).map_err(|errors| {

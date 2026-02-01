@@ -10,10 +10,9 @@ use crate::{
     ty::EffectId,
 };
 
-/// This will eventually be replaced by [`Scope`] as we finish working on this change
-pub struct OLDScope {
-    pub types: [(InternedString, Ty); 2],
-    pub references: HashMap<InternedString, ReferenceInfo>,
+pub struct RootScope {
+    pub builtin_types: [(InternedString, Ty); 1],
+    pub builtin_references: [(InternedString, Ty, ReferenceInfoSource); 1],
 }
 
 #[derive(Debug, Default)]
@@ -756,7 +755,7 @@ pub struct Hir<S: Stage> {
 }
 
 impl Hir<Lowered> {
-    pub fn from_ast(ast: Ast, root: OLDScope) -> Hir<Lowered> {
+    pub fn from_ast(ast: Ast, root: RootScope) -> Hir<Lowered> {
         // We create the iterator from builtin types so that their ids can be known and stable
         let types = [Ty {
             kind: TyKind::Unit,
@@ -767,7 +766,7 @@ impl Hir<Lowered> {
 
         let root = Scope {
             types: root
-                .types
+                .builtin_types
                 .into_iter()
                 .map(|(ident, info)| {
                     let index = types.push(info);
@@ -775,7 +774,21 @@ impl Hir<Lowered> {
                 })
                 .collect::<HashMap<InternedString, TypeId>>(),
             effects: HashMap::new(),
-            references: root.references,
+            references: root
+                .builtin_references
+                .into_iter()
+                .map(|(ident, ty, source)| {
+                    let index = types.push(ty);
+
+                    (
+                        ident,
+                        ReferenceInfo {
+                            ty: Ok(TypeId(index)),
+                            _source: source,
+                        },
+                    )
+                })
+                .collect(),
         };
 
         let context = AstLoweringContext::new(root, types);
