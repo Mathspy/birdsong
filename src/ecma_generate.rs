@@ -2,8 +2,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 use crate::{
     Scope,
-    hir::{EffectKind, Expr, Function, Hir, Stmt, TyKind, Typed},
-    ty::EffectId,
+    hir::{EffectId, EffectKind, Expr, Function, Hir, Stmt, TyKind, Typed},
 };
 
 use birdsong_ecma::{

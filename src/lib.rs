@@ -4,7 +4,6 @@ mod lex;
 mod parse;
 mod span;
 mod standard_library;
-mod ty;
 mod type_check;
 
 use crate::{

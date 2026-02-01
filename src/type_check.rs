@@ -6,13 +6,12 @@ use papaya::HashMap;
 
 use crate::{
     hir::{
-        Block, EffectDefinition, EffectKind, EffectOperation, Expr, Function, FunctionArgument,
-        FunctionArguments, FunctionCallExpr, FunctionSignature, Hir, HirType, Lowered, Reference,
-        Stmt, Ty, TyKind, Typed,
+        Block, EffectDefinition, EffectId, EffectKind, EffectOperation, Expr, Function,
+        FunctionArgument, FunctionArguments, FunctionCallExpr, FunctionSignature, Hir, HirType,
+        Lowered, Reference, Stmt, Ty, TyKind, Typed,
     },
     parse::Identifier,
     span::Span,
-    ty::EffectId,
 };
 
 impl fmt::Display for TyKind {

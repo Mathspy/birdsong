@@ -5,9 +5,8 @@ use lasso::ThreadedRodeo;
 
 use crate::{
     Scope,
-    hir::{self, FuncSignature, ReferenceInfoSource, TyKind},
+    hir::{self, EffectId, FuncSignature, ReferenceInfoSource, TyKind},
     span::Span,
-    ty::EffectId,
 };
 
 impl Scope {
