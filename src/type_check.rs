@@ -211,15 +211,21 @@ impl<'a> fmt::Display for TypeErrorDisplay<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct TypeCheckExprContext<'hir> {
+    types: &'hir [Ty],
+
+    errors: &'hir ConcurrentVec<TypeError>,
+    effect_sources: &'hir HashMap<EffectId, Span>,
+}
+
 /// To type check an expression we:
 /// 1. Typecheck all its subexpression
 /// 2. Typecheck it itself
 /// 3. Return the final type that we inferred it to be
-fn type_check_expr(
+fn type_check_expr<'hir>(
     expr: Expr<Lowered>,
-    types: &[Ty],
-    errors: &ConcurrentVec<TypeError>,
-    effects: &HashMap<EffectId, Span>,
+    context: TypeCheckExprContext<'hir>,
 ) -> Result<Expr<Typed>, ()> {
     match expr {
         Expr::UnitLit(unit_lit_expr) => Ok(Expr::UnitLit(unit_lit_expr)),
@@ -229,7 +235,7 @@ fn type_check_expr(
                 let type_info = info.ty?;
 
                 Ok(Expr::Reference(Reference {
-                    ty: types[type_info.0].clone(),
+                    ty: context.types[type_info.0].clone(),
                     info,
                     identifier: reference.identifier,
                 }))
@@ -241,13 +247,13 @@ fn type_check_expr(
                 Expr::UnitLit(_) | Expr::IntLit(_) => todo!(),
                 Expr::Reference(reference) => {
                     let Some(info) = reference.info else {
-                        errors.push(TypeError::UnknownFunction {
+                        context.errors.push(TypeError::UnknownFunction {
                             unknown: reference.clone(),
                         });
                         return Err(());
                     };
 
-                    let ty = types[info.ty?.0].clone();
+                    let ty = context.types[info.ty?.0].clone();
 
                     Expr::Reference(Reference {
                         info,
@@ -255,13 +261,13 @@ fn type_check_expr(
                         identifier: reference.identifier,
                     })
                 }
-                expr @ Expr::FunctionCall(_) => type_check_expr(expr, types, errors, effects)?,
+                expr @ Expr::FunctionCall(_) => type_check_expr(expr, context)?,
             };
 
             let mut args_types = function_call_expr
                 .args
                 .into_iter()
-                .map(|expr| type_check_expr(expr, types, errors, effects));
+                .map(|expr| type_check_expr(expr, context));
 
             let mut has_errors = false;
             let mut args = Vec::new();
@@ -288,7 +294,7 @@ fn type_check_expr(
                                 if *func_signature.arg != actual_type {
                                     has_errors = true;
 
-                                    errors.push(TypeError::ArgumentTypeMismatch {
+                                    context.errors.push(TypeError::ArgumentTypeMismatch {
                                         call: callee.span(),
                                         arg: arg_span,
                                         expected: *func_signature.arg,
@@ -307,7 +313,8 @@ fn type_check_expr(
                         if !func_signature.effect.is_total() {
                             // If the effect is already in the map we can just ignore it we only
                             // need one span for the error cause
-                            let _ = effects
+                            let _ = context
+                                .effect_sources
                                 .pin()
                                 .try_insert(func_signature.effect, function_call_expr.span);
                         }
@@ -402,27 +409,37 @@ fn type_check_function_signature(
     })
 }
 
+struct TypeCheckFunctionContext<'hir> {
+    types: &'hir [Ty],
+    effects: &'hir [EffectDefinition<Typed>],
+
+    errors: &'hir ConcurrentVec<TypeError>,
+}
+
 /// To type check a function we:
 /// 1. Every part of the signature refers to a type we can find
 /// 2. Make sure the type returned from last expression matches the return type in signature
 /// 3. Type check all subexpressions inside the function
 /// 4. All effects in the function are accounted for in the function signature
-fn type_check_function(
+fn type_check_function<'hir>(
     function: Function<Lowered>,
-    errors: &ConcurrentVec<TypeError>,
-    types: &[Ty],
-    effect_defs: &[EffectDefinition<Lowered>],
+    context: TypeCheckFunctionContext<'hir>,
 ) -> Result<Function<Typed>, ()> {
-    let effects = HashMap::new();
+    let effect_sources = HashMap::new();
+    let type_check_expr_context = TypeCheckExprContext {
+        types: context.types,
+        errors: context.errors,
+        effect_sources: &effect_sources,
+    };
 
-    let signature = type_check_function_signature(function.signature, errors);
+    let signature = type_check_function_signature(function.signature, context.errors);
 
     let mut stmts = Vec::new();
 
     for stmt in function.body.stmts {
         match stmt {
             Stmt::ExprStmt(expr) => {
-                let Ok(expr) = type_check_expr(expr, types, errors, &effects) else {
+                let Ok(expr) = type_check_expr(expr, type_check_expr_context) else {
                     continue;
                 };
 
@@ -431,18 +448,18 @@ fn type_check_function(
         }
     }
 
-    let last_expr = type_check_expr(function.body.last_expr, types, errors, &effects);
+    let last_expr = type_check_expr(function.body.last_expr, type_check_expr_context);
 
     let signature = signature?;
 
-    let return_type = &types[signature.return_type.info.0];
+    let return_type = &context.types[signature.return_type.info.0];
 
     let last_expr = last_expr?;
 
     let last_expr_type = last_expr.ty();
 
     if last_expr_type != *return_type {
-        errors.push(TypeError::FunctionReturnTypeMismatch {
+        context.errors.push(TypeError::FunctionReturnTypeMismatch {
             expected: (return_type.clone(), signature.return_type.span),
             is_default: signature.has_default_return_type,
             found: (last_expr_type, last_expr.span()),
@@ -452,16 +469,16 @@ fn type_check_function(
     match &signature.effect {
         EffectKind::Total(_) => {}
         EffectKind::NonTotal(effect) => {
-            effects.pin().remove(&effect.id);
+            effect_sources.pin().remove(&effect.id);
         }
     }
 
-    if !effects.is_empty() {
-        let guard = effects.guard();
-        let (effect, span) = effects.iter(&guard).next().unwrap();
-        errors.push(TypeError::FunctionMissingEffect {
+    if !effect_sources.is_empty() {
+        let guard = effect_sources.guard();
+        let (effect, span) = effect_sources.iter(&guard).next().unwrap();
+        context.errors.push(TypeError::FunctionMissingEffect {
             caused_by_call: *span,
-            effect: effect_defs[effect.0].name,
+            effect: context.effects[effect.0].name,
             current_effect: signature.effect.clone(),
         });
     }
@@ -505,18 +522,24 @@ fn type_check_effect_definition(
 pub fn type_check_hir(hir: Hir<Lowered>) -> Result<Hir<Typed>, Box<ConcurrentVec<TypeError>>> {
     let errors = Box::new(ConcurrentVec::new());
 
-    let mut typed_functions = Vec::new();
-    for function in hir.functions {
-        if let Ok(typed_function) = type_check_function(function, &errors, &hir.types, &hir.effects)
-        {
-            typed_functions.push(typed_function);
-        }
-    }
-
     let mut typed_effect_defs = Vec::new();
     for effect_def in hir.effects.into_iter() {
         if let Ok(typed_effect_def) = type_check_effect_definition(effect_def, &errors) {
             typed_effect_defs.push(typed_effect_def);
+        }
+    }
+
+    let mut typed_functions = Vec::new();
+    for function in hir.functions {
+        if let Ok(typed_function) = type_check_function(
+            function,
+            TypeCheckFunctionContext {
+                types: &hir.types,
+                effects: &typed_effect_defs,
+                errors: &errors,
+            },
+        ) {
+            typed_functions.push(typed_function);
         }
     }
 
