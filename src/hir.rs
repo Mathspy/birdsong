@@ -32,9 +32,6 @@ pub struct ScopeStackNode {
 #[derive(Debug)]
 pub struct ScopeStack {
     node: Arc<ScopeStackNode>,
-
-    types: Arc<ConcurrentVec<Ty>>,
-    next_effect_id: Arc<AtomicUsize>,
 }
 
 struct ScopeStackIter<'a> {
@@ -53,13 +50,23 @@ impl<'a> Iterator for ScopeStackIter<'a> {
     }
 }
 
-impl ScopeStack {
+#[derive(Debug)]
+struct AstLoweringContext {
+    stack: ScopeStack,
+
+    types: Arc<ConcurrentVec<Ty>>,
+    next_effect_id: Arc<AtomicUsize>,
+}
+
+impl AstLoweringContext {
     fn new(root: Scope, types: ConcurrentVec<Ty>) -> Self {
         Self {
-            node: Arc::new(ScopeStackNode {
-                previous: None,
-                current: root,
-            }),
+            stack: ScopeStack {
+                node: Arc::new(ScopeStackNode {
+                    previous: None,
+                    current: root,
+                }),
+            },
             types: Arc::new(types),
             next_effect_id: Arc::new(AtomicUsize::new(0)),
         }
@@ -69,21 +76,23 @@ impl ScopeStack {
         self.types
     }
 
-    fn iter(&self) -> ScopeStackIter<'_> {
-        ScopeStackIter { inner: Some(self) }
+    fn iter_stack(&self) -> ScopeStackIter<'_> {
+        ScopeStackIter {
+            inner: Some(&self.stack),
+        }
     }
 
     /// Indicates entering a new scope
     fn enter(&self) -> Self {
         Self {
-            node: Arc::new(ScopeStackNode {
-                previous: Some(ScopeStack {
-                    node: Arc::clone(&self.node),
-                    types: Arc::clone(&self.types),
-                    next_effect_id: Arc::clone(&self.next_effect_id),
+            stack: ScopeStack {
+                node: Arc::new(ScopeStackNode {
+                    previous: Some(ScopeStack {
+                        node: Arc::clone(&self.stack.node),
+                    }),
+                    current: Scope::default(),
                 }),
-                current: Scope::default(),
-            }),
+            },
             types: Arc::clone(&self.types),
             next_effect_id: Arc::clone(&self.next_effect_id),
         }
@@ -94,12 +103,12 @@ impl ScopeStack {
     }
 
     fn get_type(&self, identifier: InternedString) -> Option<TypeId> {
-        self.iter()
+        self.iter_stack()
             .find_map(|scope| scope.types.get(&identifier, &scope.types.guard()).copied())
     }
 
     fn get_effect(&self, identifier: InternedString) -> Option<EffectId> {
-        self.iter().find_map(|scope| {
+        self.iter_stack().find_map(|scope| {
             scope
                 .effects
                 .get(&identifier, &scope.effects.guard())
@@ -112,13 +121,13 @@ impl ScopeStack {
             self.next_effect_id
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         );
-        self.node.current.effects.pin().insert(identifier, id);
+        self.stack.node.current.effects.pin().insert(identifier, id);
 
         id
     }
 
     pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<ReferenceInfo>> {
-        self.iter().find_map(|scope| {
+        self.iter_stack().find_map(|scope| {
             scope
                 .references
                 .get(&identifier, &scope.references.guard())
@@ -127,7 +136,8 @@ impl ScopeStack {
     }
 
     pub fn push_reference(&self, identifier: InternedString, info: ReferenceInfo) {
-        self.node
+        self.stack
+            .node
             .current
             .references
             .pin()
@@ -142,7 +152,7 @@ pub struct IntLitExpr {
     pub span: Span,
 }
 impl IntLitExpr {
-    fn from_ast(ast: parse::IntLitExpr, _scope: &ScopeStack) -> IntLitExpr {
+    fn from_ast(ast: parse::IntLitExpr, _context: &AstLoweringContext) -> IntLitExpr {
         IntLitExpr {
             value: ast.value,
             span: ast.span,
@@ -155,7 +165,7 @@ pub struct UnitLitExpr {
     pub span: Span,
 }
 impl UnitLitExpr {
-    fn from_ast(ast: parse::UnitLitExpr, _scope: &ScopeStack) -> UnitLitExpr {
+    fn from_ast(ast: parse::UnitLitExpr, _context: &AstLoweringContext) -> UnitLitExpr {
         UnitLitExpr { span: ast.span }
     }
 }
@@ -249,9 +259,9 @@ pub struct Reference<S: Stage> {
 }
 
 impl Reference<Lowered> {
-    fn from_ast(ast: Identifier, scope: &ScopeStack) -> Reference<Lowered> {
+    fn from_ast(ast: Identifier, context: &AstLoweringContext) -> Reference<Lowered> {
         Reference {
-            info: scope.get_reference(ast.value),
+            info: context.get_reference(ast.value),
             ty: (),
             identifier: ast,
         }
@@ -267,7 +277,10 @@ pub struct FunctionCallExpr<S: Stage> {
     pub span: Span,
 }
 impl FunctionCallExpr<Lowered> {
-    fn from_ast(ast: parse::FunctionCallExpr, scope: &ScopeStack) -> FunctionCallExpr<Lowered> {
+    fn from_ast(
+        ast: parse::FunctionCallExpr,
+        context: &AstLoweringContext,
+    ) -> FunctionCallExpr<Lowered> {
         let args = if ast.args.is_empty() {
             vec![Expr::UnitLit(UnitLitExpr {
                 span: ast.callee.span(),
@@ -275,12 +288,12 @@ impl FunctionCallExpr<Lowered> {
         } else {
             ast.args
                 .into_iter()
-                .map(|arg| Expr::from_ast(arg, scope))
+                .map(|arg| Expr::from_ast(arg, context))
                 .collect()
         };
 
         FunctionCallExpr {
-            callee: Expr::from_ast(ast.callee, scope),
+            callee: Expr::from_ast(ast.callee, context),
             args,
             ty: (),
             span: ast.span,
@@ -328,19 +341,19 @@ impl Expr<Typed> {
 }
 
 impl Expr<Lowered> {
-    fn from_ast(ast: parse::Expr, scope: &ScopeStack) -> Expr<Lowered> {
+    fn from_ast(ast: parse::Expr, context: &AstLoweringContext) -> Expr<Lowered> {
         match ast {
             parse::Expr::UnitLit(unit_lit_expr) => {
-                Expr::UnitLit(UnitLitExpr::from_ast(unit_lit_expr, scope))
+                Expr::UnitLit(UnitLitExpr::from_ast(unit_lit_expr, context))
             }
             parse::Expr::IntLit(int_lit_expr) => {
-                Expr::IntLit(IntLitExpr::from_ast(int_lit_expr, scope))
+                Expr::IntLit(IntLitExpr::from_ast(int_lit_expr, context))
             }
             parse::Expr::Identifier(identifier) => {
-                Expr::Reference(Reference::from_ast(identifier, scope))
+                Expr::Reference(Reference::from_ast(identifier, context))
             }
             parse::Expr::FunctionCall(function_call_expr) => Expr::FunctionCall(Box::new(
-                FunctionCallExpr::from_ast(*function_call_expr, scope),
+                FunctionCallExpr::from_ast(*function_call_expr, context),
             )),
         }
     }
@@ -351,9 +364,9 @@ pub enum Stmt<S: Stage> {
     ExprStmt(Expr<S>),
 }
 impl Stmt<Lowered> {
-    fn from_ast(ast: parse::Stmt, scope: &ScopeStack) -> Stmt<Lowered> {
+    fn from_ast(ast: parse::Stmt, context: &AstLoweringContext) -> Stmt<Lowered> {
         match ast {
-            parse::Stmt::ExprStmt(expr) => Stmt::ExprStmt(Expr::from_ast(expr, scope)),
+            parse::Stmt::ExprStmt(expr) => Stmt::ExprStmt(Expr::from_ast(expr, context)),
         }
     }
 }
@@ -366,14 +379,14 @@ pub struct Block<S: Stage> {
     pub span: Span,
 }
 impl Block<Lowered> {
-    fn from_ast(ast: parse::Block, scope: &ScopeStack) -> Block<Lowered> {
+    fn from_ast(ast: parse::Block, context: &AstLoweringContext) -> Block<Lowered> {
         Block {
             stmts: ast
                 .stmts
                 .into_iter()
-                .map(|stmt| Stmt::from_ast(stmt, scope))
+                .map(|stmt| Stmt::from_ast(stmt, context))
                 .collect(),
-            last_expr: Expr::from_ast(ast.last_expr, scope),
+            last_expr: Expr::from_ast(ast.last_expr, context),
             span: ast.span,
         }
     }
@@ -432,7 +445,7 @@ impl TypeId {
 }
 
 impl HirType<Lowered> {
-    fn from_ast(ast: parse::Type, scope: &ScopeStack) -> Self {
+    fn from_ast(ast: parse::Type, context: &AstLoweringContext) -> Self {
         match ast {
             parse::Type::Unit(span) => HirType {
                 info: Some(TypeId::unit()),
@@ -440,7 +453,7 @@ impl HirType<Lowered> {
                 identifier_or_builtin: Err("()"),
             },
             parse::Type::Ident(Identifier { value, span }) => {
-                let info = scope.get_type(value);
+                let info = context.get_type(value);
 
                 HirType {
                     info,
@@ -498,9 +511,12 @@ pub struct FunctionSignature<S: Stage> {
 }
 
 impl FunctionSignature<Lowered> {
-    fn from_ast(ast: parse::FunctionSignature, scope: &ScopeStack) -> FunctionSignature<Lowered> {
+    fn from_ast(
+        ast: parse::FunctionSignature,
+        context: &AstLoweringContext,
+    ) -> FunctionSignature<Lowered> {
         let (return_type, has_default_return_type) = match ast.return_type {
-            Some(ty) => (HirType::from_ast(ty, scope), false),
+            Some(ty) => (HirType::from_ast(ty, context), false),
             None => (
                 HirType {
                     info: Some(TypeId::unit()),
@@ -516,10 +532,10 @@ impl FunctionSignature<Lowered> {
             .items
             .into_iter()
             .map(|item| {
-                let ty = HirType::from_ast(item.ty, scope);
+                let ty = HirType::from_ast(item.ty, context);
 
                 if let Some(info) = &ty.info {
-                    scope
+                    context
                         .push_reference(item.ident.value, ReferenceInfo::ArgumentDefinition(*info));
                 }
 
@@ -533,7 +549,7 @@ impl FunctionSignature<Lowered> {
 
         let effect = match ast.effect {
             Some(parse::Effect::Ident(ident)) => EffectKind::NonTotal(
-                scope
+                context
                     .get_effect(ident.value)
                     .map(|id| Effect {
                         id,
@@ -648,8 +664,8 @@ pub struct Function<S: Stage> {
 }
 
 impl Function<Lowered> {
-    fn from_ast(ast: parse::Function, scope: &ScopeStack) -> Function<Lowered> {
-        let function_scope = scope.enter();
+    fn from_ast(ast: parse::Function, context: &AstLoweringContext) -> Function<Lowered> {
+        let function_scope = context.enter();
 
         let signature = FunctionSignature::from_ast(ast.signature, &function_scope);
 
@@ -681,19 +697,22 @@ pub struct EffectDefinition<S: Stage> {
 }
 
 impl EffectDefinition<Lowered> {
-    fn from_ast(ast: parse::EffectDefinition, scope: &ScopeStack) -> EffectDefinition<Lowered> {
+    fn from_ast(
+        ast: parse::EffectDefinition,
+        context: &AstLoweringContext,
+    ) -> EffectDefinition<Lowered> {
         use std::hash::{DefaultHasher, Hash, Hasher};
 
         let mut hasher = DefaultHasher::new();
         ast.hash(&mut hasher);
         let hash = hasher.finish();
 
-        let id = scope.new_effect(ast.name.value);
+        let id = context.new_effect(ast.name.value);
 
         // FunctionSignature::from_ast expects to be one scope deeper so it may add the arguments
         // to the scope but we don't really care about those so we just pass in this useless scope and drop
         // it later
-        let useless_scope = scope.enter();
+        let useless_scope = context.enter();
 
         let signature = FunctionSignature {
             effect: EffectKind::NonTotal(Ok(Effect {
@@ -703,12 +722,12 @@ impl EffectDefinition<Lowered> {
             ..FunctionSignature::from_ast(ast.operation.signature, &useless_scope)
         };
 
-        scope.push_reference(
+        context.push_reference(
             ast.operation.name.value,
             ReferenceInfo::EffectOperationDefinition(
                 signature
-                    .as_ty(&scope.types, true)
-                    .map(|ty| scope.push_type(ty)),
+                    .as_ty(&context.types, true)
+                    .map(|ty| context.push_type(ty)),
             ),
         );
 
@@ -760,27 +779,27 @@ impl Hir<Lowered> {
             references: root.references,
         };
 
-        let stack = ScopeStack::new(root, types);
+        let context = AstLoweringContext::new(root, types);
 
         let effects = ast
             .effects
             .into_iter()
-            .map(|effect| EffectDefinition::from_ast(effect, &stack))
+            .map(|effect| EffectDefinition::from_ast(effect, &context))
             .collect();
 
         let functions = ast
             .functions
             .into_iter()
             .map(|function| {
-                let function = Function::from_ast(function, &stack);
+                let function = Function::from_ast(function, &context);
 
-                stack.push_reference(
+                context.push_reference(
                     function.name.value,
                     ReferenceInfo::FunctionDefinition(
                         function
                             .signature
-                            .as_ty(&stack.types, false)
-                            .map(|ty| stack.push_type(ty)),
+                            .as_ty(&context.types, false)
+                            .map(|ty| context.push_type(ty)),
                     ),
                 );
 
@@ -788,7 +807,7 @@ impl Hir<Lowered> {
             })
             .collect();
 
-        let type_definitions = Arc::into_inner(stack.end())
+        let type_definitions = Arc::into_inner(context.end())
             .expect("TODO")
             .into_iter()
             .collect::<Arc<[Ty]>>();
