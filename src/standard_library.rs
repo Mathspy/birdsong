@@ -72,7 +72,6 @@ impl hir::OLDScope {
                     },
                 ),
             ],
-            effects: HashMap::new(),
             references: HashMap::from([(
                 interner.get_or_intern("add"),
                 Arc::new(hir::ReferenceInfo::FunctionDefinition(Ok(TypeId(2)))),

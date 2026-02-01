@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicUsize};
 
 use boxcar::Vec as ConcurrentVec;
 use papaya::HashMap;
@@ -13,14 +13,13 @@ use crate::{
 /// This will eventually be replaced by [`Scope`] as we finish working on this change
 pub struct OLDScope {
     pub types: [(InternedString, Ty); 2],
-    pub effects: HashMap<InternedString, Arc<EffectInfo>>,
     pub references: HashMap<InternedString, Arc<ReferenceInfo>>,
 }
 
 #[derive(Debug, Default)]
 struct Scope {
     pub types: HashMap<InternedString, TypeId>,
-    pub effects: HashMap<InternedString, Arc<EffectInfo>>,
+    pub effects: HashMap<InternedString, EffectId>,
     pub references: HashMap<InternedString, Arc<ReferenceInfo>>,
 }
 
@@ -35,6 +34,7 @@ pub struct ScopeStack {
     node: Arc<ScopeStackNode>,
 
     types: Arc<ConcurrentVec<Ty>>,
+    next_effect_id: Arc<AtomicUsize>,
 }
 
 struct ScopeStackIter<'a> {
@@ -61,6 +61,7 @@ impl ScopeStack {
                 current: root,
             }),
             types: Arc::new(types),
+            next_effect_id: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -79,10 +80,12 @@ impl ScopeStack {
                 previous: Some(ScopeStack {
                     node: Arc::clone(&self.node),
                     types: Arc::clone(&self.types),
+                    next_effect_id: Arc::clone(&self.next_effect_id),
                 }),
                 current: Scope::default(),
             }),
             types: Arc::clone(&self.types),
+            next_effect_id: Arc::clone(&self.next_effect_id),
         }
     }
 
@@ -95,23 +98,23 @@ impl ScopeStack {
             .find_map(|scope| scope.types.get(&identifier, &scope.types.guard()).copied())
     }
 
-    fn get_effect(&self, identifier: InternedString) -> Option<Arc<EffectInfo>> {
+    fn get_effect(&self, identifier: InternedString) -> Option<EffectId> {
         self.iter().find_map(|scope| {
             scope
                 .effects
                 .get(&identifier, &scope.effects.guard())
-                .map(Arc::clone)
+                .copied()
         })
     }
 
-    fn push_effect(&self, identifier: InternedString, info: EffectInfo) -> Arc<EffectInfo> {
-        let info = Arc::new(info);
-        self.node
-            .current
-            .effects
-            .pin()
-            .insert(identifier, Arc::clone(&info));
-        info
+    fn new_effect(&self, identifier: InternedString) -> EffectId {
+        let id = EffectId::new(
+            self.next_effect_id
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        );
+        self.node.current.effects.pin().insert(identifier, id);
+
+        id
     }
 
     pub fn get_reference(&self, identifier: InternedString) -> Option<Arc<ReferenceInfo>> {
@@ -465,27 +468,19 @@ pub struct FunctionArguments<S: Stage> {
 }
 
 #[derive(Clone, Debug)]
-pub struct EffectInfo {
-    pub id: EffectId,
-
-    /// The span of where the effect was defined
-    pub span: Span,
-}
-
-#[derive(Clone, Debug)]
 pub struct Effect {
-    pub info: Arc<EffectInfo>,
+    pub id: EffectId,
     pub identifier: Identifier,
 }
 
 impl PartialEq for Effect {
     fn eq(&self, other: &Self) -> bool {
-        self.info.id == other.info.id
+        self.id == other.id
     }
 }
 impl Eq for Effect {}
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum EffectKind<S: Stage> {
     Total(Span),
     NonTotal(S::Effect),
@@ -540,8 +535,8 @@ impl FunctionSignature<Lowered> {
             Some(parse::Effect::Ident(ident)) => EffectKind::NonTotal(
                 scope
                     .get_effect(ident.value)
-                    .map(|effect_ty| Effect {
-                        info: effect_ty,
+                    .map(|id| Effect {
+                        id,
                         identifier: ident,
                     })
                     .ok_or(()),
@@ -589,7 +584,7 @@ impl FunctionSignature<Lowered> {
                             EffectKind::Total(_) => EffectId::total(),
                             EffectKind::NonTotal(effect) => effect
                                 .as_ref()
-                                .map(|effect| effect.info.id)
+                                .map(|effect| effect.id)
                                 .map_err(|_| ReferenceErrorInDefinition)?,
                         },
                     },
@@ -603,23 +598,34 @@ impl FunctionSignature<Lowered> {
             match &arg.ty.info {
                 Some(arg) => {
                     let arg_ty = types[arg.0].clone();
+
+                    // Only the last call to an effect operation can be an effect operation
+                    //
+                    // Meaning currying an effect operation itself is just like calling any regular
+                    // old function until the last parameter is supplied
+                    let (is_effect_operation, effect) = if arg_count == 0 {
+                        (
+                            is_effect_operation,
+                            match &self.effect {
+                                EffectKind::Total(_) => EffectId::total(),
+                                EffectKind::NonTotal(effect) => effect
+                                    .as_ref()
+                                    .map(|effect| effect.id)
+                                    .map_err(|_| ReferenceErrorInDefinition)?,
+                            },
+                        )
+                    } else {
+                        (false, EffectId::total())
+                    };
+
                     ty = Ty {
                         span: arg_ty.span,
                         kind: TyKind::Fn {
-                            // Only the last call to an effect operation is an effect operation
-                            // Meaning currying an effect operation itself is just like calling any
-                            // regular old function
-                            is_effect_operation: arg_count == 0 && is_effect_operation,
+                            is_effect_operation,
                             sig: FuncSignature {
                                 arg: Box::new(arg_ty),
                                 return_type: Box::new(ty),
-                                effect: match &self.effect {
-                                    EffectKind::Total(_) => EffectId::total(),
-                                    EffectKind::NonTotal(effect) => effect
-                                        .as_ref()
-                                        .map(|effect| effect.info.id)
-                                        .map_err(|_| ReferenceErrorInDefinition)?,
-                                },
+                                effect,
                             },
                         },
                     };
@@ -667,6 +673,7 @@ pub struct EffectOperation<S: Stage> {
 #[derive(Debug, PartialEq)]
 pub struct EffectDefinition<S: Stage> {
     pub id: EffectId,
+    pub hash: u64,
     pub name: Identifier,
     pub operation: EffectOperation<S>,
 
@@ -679,9 +686,9 @@ impl EffectDefinition<Lowered> {
 
         let mut hasher = DefaultHasher::new();
         ast.hash(&mut hasher);
-        let id = EffectId::new(hasher.finish());
+        let hash = hasher.finish();
 
-        let info = scope.push_effect(ast.name.value, EffectInfo { id, span: ast.span });
+        let id = scope.new_effect(ast.name.value);
 
         // FunctionSignature::from_ast expects to be one scope deeper so it may add the arguments
         // to the scope but we don't really care about those so we just pass in this useless scope and drop
@@ -690,7 +697,7 @@ impl EffectDefinition<Lowered> {
 
         let signature = FunctionSignature {
             effect: EffectKind::NonTotal(Ok(Effect {
-                info,
+                id,
                 identifier: ast.name,
             })),
             ..FunctionSignature::from_ast(ast.operation.signature, &useless_scope)
@@ -707,6 +714,7 @@ impl EffectDefinition<Lowered> {
 
         EffectDefinition {
             id,
+            hash,
             name: ast.name,
             operation: EffectOperation {
                 name: ast.operation.name,
@@ -748,7 +756,7 @@ impl Hir<Lowered> {
                     (ident, TypeId(index))
                 })
                 .collect::<HashMap<InternedString, TypeId>>(),
-            effects: root.effects,
+            effects: HashMap::new(),
             references: root.references,
         };
 

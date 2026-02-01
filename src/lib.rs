@@ -12,7 +12,7 @@ use crate::{
     hir::Hir,
     lex::{InternedString, Lexer},
     parse::{ParseError, Parser},
-    type_check::{TypeError, type_check_function},
+    type_check::{TypeError, type_check_hir},
 };
 use std::{fmt, sync::Arc};
 
@@ -51,7 +51,7 @@ impl Diagnostic for CompileError {
     fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
         match &self.kind {
             CompileErrorKind::Parse(parse_error_kind) => parse_error_kind.labels(),
-            CompileErrorKind::Type(type_error) => type_error.labels(),
+            CompileErrorKind::Type(type_error) => type_error.labels(Arc::clone(&self.interner)),
         }
     }
 }
@@ -84,29 +84,17 @@ pub fn compile_to_ecma(source: &str) -> Result<String, Vec<CompileError>> {
     })?;
     let hir = Hir::from_ast(ast, hir::OLDScope::standard_library(Arc::clone(&interner)));
     let env = Scope::standard_library(Arc::clone(&interner));
-    let functions = hir
-        .functions
-        .into_iter()
-        .map(|function| type_check_function(function, &hir.types))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|errors| {
-            errors
-                .into_iter()
-                .map(|error| CompileError {
-                    source: source.to_owned(),
-                    interner: Arc::clone(&interner),
-                    kind: CompileErrorKind::Type(error),
-                })
-                .collect::<Vec<_>>()
-        })?;
 
-    Ok(generate_ecma(
-        Hir {
-            types: hir.types,
-            functions,
-            effects: Vec::new(),
-            span: hir.span,
-        },
-        env,
-    ))
+    let typed_hir = type_check_hir(hir).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|error| CompileError {
+                source: source.to_owned(),
+                interner: Arc::clone(&interner),
+                kind: CompileErrorKind::Type(error),
+            })
+            .collect::<Vec<_>>()
+    })?;
+
+    Ok(generate_ecma(typed_hir, env))
 }

@@ -1,0 +1,23 @@
+effect Console {
+    fn log(input: int) -> ();
+}
+
+fn test() -> int {
+    log(42);
+
+    add(4, 5)
+}
+----------------------------------------
+---------------ERRORS-------------------
+  × function has unaccounted for effect `Console`
+   ╭─[6:5]
+ 4 │ 
+ 5 │ fn test() -> int {
+   ·                 ┬
+   ·                 ╰── help: try adding the effect: `eff Console`
+ 6 │     log(42);
+   ·     ───┬───
+   ·        ╰── has unaccounted for effect
+ 7 │ 
+   ╰────
+----------------------------------------

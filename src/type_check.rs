@@ -2,13 +2,17 @@ use std::{fmt, sync::Arc};
 
 use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
+use papaya::HashMap;
 
 use crate::{
     hir::{
-        Block, EffectKind, Expr, Function, FunctionArgument, FunctionArguments, FunctionCallExpr,
-        FunctionSignature, HirType, Lowered, Reference, Stmt, Ty, TyKind, Typed,
+        Block, EffectDefinition, EffectKind, EffectOperation, Expr, Function, FunctionArgument,
+        FunctionArguments, FunctionCallExpr, FunctionSignature, Hir, HirType, Lowered, Reference,
+        Stmt, Ty, TyKind, Typed,
     },
+    parse::Identifier,
     span::Span,
+    ty::EffectId,
 };
 
 impl fmt::Display for TyKind {
@@ -64,6 +68,11 @@ pub enum TypeError {
         found: Ty,
         // TODO: Get the span of the function definition here too maybe
     },
+    FunctionMissingEffect {
+        caused_by_call: Span,
+        effect: Identifier,
+        current_effect: EffectKind<Typed>,
+    },
 }
 
 impl TypeError {
@@ -74,7 +83,10 @@ impl TypeError {
         }
     }
 
-    pub fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+    pub fn labels(
+        &self,
+        interner: Arc<ThreadedRodeo>,
+    ) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
         match &self {
             TypeError::FunctionReturnTypeMismatch {
                 expected: (expected, expected_span),
@@ -137,6 +149,29 @@ impl TypeError {
                 ]
                 .into_iter(),
             )),
+            TypeError::FunctionMissingEffect {
+                caused_by_call,
+                effect,
+                current_effect,
+            } => Some(Box::new(
+                [
+                    miette::LabeledSpan::new_primary_with_span(
+                        Some("has unaccounted for effect".to_owned()),
+                        *caused_by_call,
+                    ),
+                    match current_effect {
+                        EffectKind::Total(span) => miette::LabeledSpan::new_with_span(
+                            Some(format!(
+                                "help: try adding the effect: `eff {}`",
+                                interner.resolve(&effect.value),
+                            )),
+                            *span,
+                        ),
+                        EffectKind::NonTotal(_) => todo!(),
+                    },
+                ]
+                .into_iter(),
+            )),
         }
     }
 }
@@ -165,6 +200,13 @@ impl<'a> fmt::Display for TypeErrorDisplay<'a> {
                 };
                 write!(f, "cannot find type `{unknown}` in this scope")
             }
+            TypeError::FunctionMissingEffect { effect, .. } => {
+                write!(
+                    f,
+                    "function has unaccounted for effect `{}`",
+                    self.interner.resolve(&effect.value)
+                )
+            }
         }
     }
 }
@@ -177,6 +219,7 @@ fn type_check_expr(
     expr: Expr<Lowered>,
     types: &[Ty],
     errors: &ConcurrentVec<TypeError>,
+    effects: &HashMap<EffectId, (EffectId, Span)>,
 ) -> Result<Expr<Typed>, ()> {
     match expr {
         Expr::UnitLit(unit_lit_expr) => Ok(Expr::UnitLit(unit_lit_expr)),
@@ -212,13 +255,13 @@ fn type_check_expr(
                         identifier: reference.identifier,
                     })
                 }
-                expr @ Expr::FunctionCall(_) => type_check_expr(expr, types, errors)?,
+                expr @ Expr::FunctionCall(_) => type_check_expr(expr, types, errors, effects)?,
             };
 
             let mut args_types = function_call_expr
                 .args
                 .into_iter()
-                .map(|expr| type_check_expr(expr, types, errors));
+                .map(|expr| type_check_expr(expr, types, errors, effects));
 
             let mut has_errors = false;
             let mut args = Vec::new();
@@ -261,6 +304,15 @@ fn type_check_expr(
                             }
                         };
 
+                        if !func_signature.effect.is_total() {
+                            // If the effect is already in the map we can just ignore it we only
+                            // need one span for the error cause
+                            let _ = effects.pin().try_insert(
+                                func_signature.effect,
+                                (func_signature.effect, function_call_expr.span),
+                            );
+                        }
+
                         function_type = *func_signature.return_type;
                     }
                     (kind, None) => break Ty { kind, span },
@@ -282,7 +334,7 @@ fn type_check_expr(
     }
 }
 
-/// To type check a function we:
+/// To type check a function signature we:
 /// 1. Every part of the signature refers to a type we can find
 fn type_check_function_signature(
     signature: FunctionSignature<Lowered>,
@@ -355,35 +407,38 @@ fn type_check_function_signature(
 /// 1. Every part of the signature refers to a type we can find
 /// 2. Make sure the type returned from last expression matches the return type in signature
 /// 3. Type check all subexpressions inside the function
-pub fn type_check_function(
+/// 4. All effects in the function are accounted for in the function signature
+fn type_check_function(
     function: Function<Lowered>,
+    errors: &ConcurrentVec<TypeError>,
     types: &[Ty],
-) -> Result<Function<Typed>, Box<ConcurrentVec<TypeError>>> {
-    let errors = Box::new(ConcurrentVec::new());
+    effect_defs: &[EffectDefinition<Lowered>],
+) -> Result<Function<Typed>, ()> {
+    let effects = HashMap::new();
 
-    // TODO: Do we have to abort early here?
-    let Ok(signature) = type_check_function_signature(function.signature, &errors) else {
-        return Err(errors);
-    };
+    let signature = type_check_function_signature(function.signature, errors);
 
-    let stmts_result = function
-        .body
-        .stmts
-        .into_iter()
-        .map(|stmt| match stmt {
+    let mut stmts = Vec::new();
+
+    for stmt in function.body.stmts {
+        match stmt {
             Stmt::ExprStmt(expr) => {
-                Ok::<_, ()>(Stmt::ExprStmt(type_check_expr(expr, types, &errors)?))
-            }
-        })
-        .collect::<Result<Vec<Stmt<Typed>>, _>>();
+                let Ok(expr) = type_check_expr(expr, types, errors, &effects) else {
+                    continue;
+                };
 
-    let last_expr = type_check_expr(function.body.last_expr, types, &errors);
+                stmts.push(Stmt::ExprStmt(expr));
+            }
+        }
+    }
+
+    let last_expr = type_check_expr(function.body.last_expr, types, errors, &effects);
+
+    let signature = signature?;
 
     let return_type = &types[signature.return_type.info.0];
 
-    let Ok(last_expr) = last_expr else {
-        return Err(errors);
-    };
+    let last_expr = last_expr?;
 
     let last_expr_type = last_expr.ty();
 
@@ -395,13 +450,22 @@ pub fn type_check_function(
         });
     }
 
-    if !errors.is_empty() {
-        return Err(errors);
+    match &signature.effect {
+        EffectKind::Total(_) => {}
+        EffectKind::NonTotal(effect) => {
+            effects.pin().remove(&effect.id);
+        }
     }
-    let stmts = match stmts_result {
-        Ok(stmts) => stmts,
-        Err(_) => return Err(errors),
-    };
+
+    if !effects.is_empty() {
+        let guard = effects.guard();
+        let (effect, span) = effects.values(&guard).next().unwrap();
+        errors.push(TypeError::FunctionMissingEffect {
+            caused_by_call: *span,
+            effect: effect_defs[effect.0].name,
+            current_effect: signature.effect.clone(),
+        });
+    }
 
     Ok(Function {
         name: function.name,
@@ -412,5 +476,59 @@ pub fn type_check_function(
             span: function.body.span,
         },
         span: function.span,
+    })
+}
+
+fn type_check_effect_operation(
+    effect_operation: EffectOperation<Lowered>,
+    errors: &ConcurrentVec<TypeError>,
+) -> Result<EffectOperation<Typed>, ()> {
+    Ok(EffectOperation {
+        name: effect_operation.name,
+        signature: type_check_function_signature(effect_operation.signature, errors)?,
+        span: effect_operation.span,
+    })
+}
+
+fn type_check_effect_definition(
+    effect_definition: EffectDefinition<Lowered>,
+    errors: &ConcurrentVec<TypeError>,
+) -> Result<EffectDefinition<Typed>, ()> {
+    Ok(EffectDefinition {
+        id: effect_definition.id,
+        hash: effect_definition.hash,
+        name: effect_definition.name,
+        operation: type_check_effect_operation(effect_definition.operation, errors)?,
+        span: effect_definition.span,
+    })
+}
+
+pub fn type_check_hir(hir: Hir<Lowered>) -> Result<Hir<Typed>, Box<ConcurrentVec<TypeError>>> {
+    let errors = Box::new(ConcurrentVec::new());
+
+    let mut typed_functions = Vec::new();
+    for function in hir.functions {
+        if let Ok(typed_function) = type_check_function(function, &errors, &hir.types, &hir.effects)
+        {
+            typed_functions.push(typed_function);
+        }
+    }
+
+    let mut typed_effect_defs = Vec::new();
+    for effect_def in hir.effects.into_iter() {
+        if let Ok(typed_effect_def) = type_check_effect_definition(effect_def, &errors) {
+            typed_effect_defs.push(typed_effect_def);
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(Hir {
+        types: hir.types,
+        functions: typed_functions,
+        effects: typed_effect_defs,
+        span: hir.span,
     })
 }
