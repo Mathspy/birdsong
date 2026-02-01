@@ -8,7 +8,7 @@ use crate::{
     hir::{
         Block, EffectDefinition, EffectId, EffectKind, EffectOperation, Expr, Function,
         FunctionArgument, FunctionArguments, FunctionCallExpr, FunctionSignature, Hir, HirType,
-        Lowered, Reference, Stmt, Ty, TyKind, Typed,
+        Lowered, Reference, ReferenceErrorInDefinition, ReferenceInfo, Stmt, Ty, TyKind, Typed,
     },
     parse::Identifier,
     span::Span,
@@ -231,11 +231,14 @@ fn type_check_expr<'hir>(
         Expr::IntLit(int_lit_expr) => Ok(Expr::IntLit(int_lit_expr)),
         Expr::Reference(reference) => match reference.info {
             Some(info) => {
-                let type_info = info.ty?;
+                let type_id = info.ty?;
 
                 Ok(Expr::Reference(Reference {
-                    ty: context.types[type_info.0].clone(),
-                    info,
+                    ty: context.types[type_id.0].clone(),
+                    info: ReferenceInfo {
+                        ty: type_id,
+                        _source: info._source,
+                    },
                     identifier: reference.identifier,
                 }))
             }
@@ -252,10 +255,14 @@ fn type_check_expr<'hir>(
                         return Err(());
                     };
 
-                    let ty = context.types[info.ty?.0].clone();
+                    let type_id = info.ty?;
+                    let ty = context.types[type_id.0].clone();
 
                     Expr::Reference(Reference {
-                        info,
+                        info: ReferenceInfo {
+                            ty: type_id,
+                            _source: info._source,
+                        },
                         ty,
                         identifier: reference.identifier,
                     })
@@ -352,7 +359,7 @@ fn type_check_function_signature(
         .items
         .into_iter()
         .filter_map(|arg| match arg.ty.info {
-            Some(info) => Some(FunctionArgument::<Typed> {
+            Ok(info) => Some(FunctionArgument::<Typed> {
                 identifier: arg.identifier,
                 ty: HirType {
                     info,
@@ -361,7 +368,7 @@ fn type_check_function_signature(
                 },
                 span: arg.span,
             }),
-            None => {
+            Err(ReferenceErrorInDefinition) => {
                 has_errors = true;
 
                 errors.push(TypeError::UnknownType { unknown: arg.ty });
@@ -371,8 +378,8 @@ fn type_check_function_signature(
         .collect::<Vec<_>>();
 
     let return_type = match signature.return_type.info {
-        Some(return_type) => return_type,
-        None => {
+        Ok(return_type) => return_type,
+        Err(ReferenceErrorInDefinition) => {
             errors.push(TypeError::UnknownType {
                 unknown: signature.return_type,
             });

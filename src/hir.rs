@@ -18,7 +18,7 @@ pub struct RootScope {
 struct Scope {
     pub types: HashMap<InternedString, TypeId>,
     pub effects: HashMap<InternedString, EffectId>,
-    pub references: HashMap<InternedString, ReferenceInfo>,
+    pub references: HashMap<InternedString, ReferenceInfo<Lowered>>,
 }
 
 #[derive(Debug)]
@@ -126,7 +126,7 @@ impl AstLoweringContext {
         id
     }
 
-    pub fn get_reference(&self, identifier: InternedString) -> Option<ReferenceInfo> {
+    pub fn get_reference(&self, identifier: InternedString) -> Option<ReferenceInfo<Lowered>> {
         self.iter_stack().find_map(|scope| {
             scope
                 .references
@@ -135,7 +135,7 @@ impl AstLoweringContext {
         })
     }
 
-    pub fn push_reference(&self, identifier: InternedString, info: ReferenceInfo) {
+    pub fn push_reference(&self, identifier: InternedString, info: ReferenceInfo<Lowered>) {
         self.stack
             .node
             .current
@@ -202,8 +202,8 @@ pub enum ReferenceInfoSource {
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
-pub struct ReferenceInfo {
-    pub ty: Result<TypeId, ReferenceErrorInDefinition>,
+pub struct ReferenceInfo<S: Stage> {
+    pub ty: S::TypeInfo,
     pub _source: ReferenceInfoSource,
 }
 
@@ -214,7 +214,7 @@ pub trait Stage {
     type Effect: std::fmt::Debug + PartialEq;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Lowered {}
 
 impl Stage for Lowered {
@@ -223,18 +223,18 @@ impl Stage for Lowered {
     /// resolved with the rest of the type checking errors.
     ///
     /// This leaves lowering to be an errorless stage
-    type ReferenceInfo = Option<ReferenceInfo>;
-    type TypeInfo = Option<TypeId>;
+    type ReferenceInfo = Option<ReferenceInfo<Lowered>>;
+    type TypeInfo = Result<TypeId, ReferenceErrorInDefinition>;
     type Type = ();
     // TODO: Better error please
     type Effect = Result<Effect, ()>;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Typed {}
 
 impl Stage for Typed {
-    type ReferenceInfo = ReferenceInfo;
+    type ReferenceInfo = ReferenceInfo<Typed>;
     type TypeInfo = TypeId;
     type Type = Ty;
     type Effect = Effect;
@@ -439,12 +439,12 @@ impl HirType<Lowered> {
     fn from_ast(ast: parse::Type, context: &AstLoweringContext) -> Self {
         match ast {
             parse::Type::Unit(span) => HirType {
-                info: Some(TypeId::unit()),
+                info: Ok(TypeId::unit()),
                 span,
                 identifier_or_builtin: Err("()"),
             },
             parse::Type::Ident(Identifier { value, span }) => {
-                let info = context.get_type(value);
+                let info = context.get_type(value).ok_or(ReferenceErrorInDefinition);
 
                 HirType {
                     info,
@@ -527,7 +527,7 @@ impl FunctionSignature<Lowered> {
             Some(ty) => (HirType::from_ast(ty, context), false),
             None => (
                 HirType {
-                    info: Some(TypeId::unit()),
+                    info: Ok(TypeId::unit()),
                     span: Span::new(ast.args.span.end, ast.args.span.end + 1),
                     identifier_or_builtin: Err("()"),
                 },
@@ -542,7 +542,7 @@ impl FunctionSignature<Lowered> {
             .map(|item| {
                 let ty = HirType::from_ast(item.ty, context);
 
-                if let Some(id) = &ty.info {
+                if let Ok(id) = &ty.info {
                     context.push_reference(
                         item.ident.value,
                         ReferenceInfo {
@@ -591,13 +591,7 @@ impl FunctionSignature<Lowered> {
         types: &ConcurrentVec<Ty>,
         is_effect_operation: bool,
     ) -> Result<Ty, ReferenceErrorInDefinition> {
-        let return_type = types[self
-            .return_type
-            .info
-            .as_ref()
-            .ok_or(ReferenceErrorInDefinition)?
-            .0]
-            .clone();
+        let return_type = types[self.return_type.info?.0].clone();
 
         if self.args.items.is_empty() {
             return Ok(Ty {
@@ -624,42 +618,39 @@ impl FunctionSignature<Lowered> {
 
         let mut ty = return_type;
         for (arg_count, arg) in self.args.items.iter().rev().enumerate() {
-            match &arg.ty.info {
-                Some(arg) => {
-                    let arg_ty = types[arg.0].clone();
+            let id = arg.ty.info?;
 
-                    // Only the last call to an effect operation can be an effect operation
-                    //
-                    // Meaning currying an effect operation itself is just like calling any regular
-                    // old function until the last parameter is supplied
-                    let (is_effect_operation, effect) = if arg_count == 0 {
-                        (
-                            is_effect_operation,
-                            match &self.effect {
-                                EffectKind::Total(_) => EffectId::total(),
-                                EffectKind::NonTotal(effect) => effect
-                                    .as_ref()
-                                    .map(|effect| effect.id)
-                                    .map_err(|_| ReferenceErrorInDefinition)?,
-                            },
-                        )
-                    } else {
-                        (false, EffectId::total())
-                    };
+            let arg_ty = types[id.0].clone();
 
-                    ty = Ty {
-                        span: arg_ty.span,
-                        kind: TyKind::Fn {
-                            is_effect_operation,
-                            sig: FuncSignature {
-                                arg: Box::new(arg_ty),
-                                return_type: Box::new(ty),
-                                effect,
-                            },
-                        },
-                    };
-                }
-                None => return Err(ReferenceErrorInDefinition),
+            // Only the last call to an effect operation can be an effect operation
+            //
+            // Meaning currying an effect operation itself is just like calling any regular
+            // old function until the last parameter is supplied
+            let (is_effect_operation, effect) = if arg_count == 0 {
+                (
+                    is_effect_operation,
+                    match &self.effect {
+                        EffectKind::Total(_) => EffectId::total(),
+                        EffectKind::NonTotal(effect) => effect
+                            .as_ref()
+                            .map(|effect| effect.id)
+                            .map_err(|_| ReferenceErrorInDefinition)?,
+                    },
+                )
+            } else {
+                (false, EffectId::total())
+            };
+
+            ty = Ty {
+                span: arg_ty.span,
+                kind: TyKind::Fn {
+                    is_effect_operation,
+                    sig: FuncSignature {
+                        arg: Box::new(arg_ty),
+                        return_type: Box::new(ty),
+                        effect,
+                    },
+                },
             };
         }
 
