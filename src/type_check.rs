@@ -1,4 +1,4 @@
-use std::{fmt, sync::Arc};
+use std::{collections::HashSet, fmt, sync::Arc};
 
 use boxcar::Vec as ConcurrentVec;
 use lasso::ThreadedRodeo;
@@ -37,7 +37,7 @@ impl fmt::Display for TyKind {
                 f.write_str(") -> ")?;
                 write!(f, "{:#}`", sig.return_type.kind)?;
 
-                if !sig.effect.is_total() {
+                if !sig.effects.is_empty() {
                     todo!()
                 }
 
@@ -234,7 +234,7 @@ fn type_check_expr<'hir>(
                 let type_id = info.ty?;
 
                 Ok(Expr::Reference(Reference {
-                    ty: context.types[type_id.0].clone(),
+                    ty: (context.types[type_id.0].clone(), Vec::new()),
                     info: ReferenceInfo {
                         ty: type_id,
                         _source: info._source,
@@ -263,7 +263,7 @@ fn type_check_expr<'hir>(
                             ty: type_id,
                             _source: info._source,
                         },
-                        ty,
+                        ty: (ty, Vec::new()),
                         identifier: reference.identifier,
                     })
                 }
@@ -277,6 +277,7 @@ fn type_check_expr<'hir>(
 
             let mut has_errors = false;
             let mut args = Vec::new();
+            let mut call_effects = HashSet::new();
             let mut function_type = callee.ty();
             let remainder = loop {
                 let span = function_type.span;
@@ -316,13 +317,17 @@ fn type_check_expr<'hir>(
                             }
                         };
 
-                        if !func_signature.effect.is_total() {
+                        if !func_signature.effects.is_empty() {
                             // If the effect is already in the map we can just ignore it we only
                             // need one span for the error cause
-                            let _ = context
-                                .effect_sources
-                                .pin()
-                                .try_insert(func_signature.effect, function_call_expr.span);
+                            func_signature.effects.iter().for_each(|&id| {
+                                let _ = context
+                                    .effect_sources
+                                    .pin()
+                                    .try_insert(id, function_call_expr.span);
+
+                                call_effects.insert(id);
+                            })
                         }
 
                         function_type = *func_signature.return_type;
@@ -339,7 +344,7 @@ fn type_check_expr<'hir>(
             Ok(Expr::FunctionCall(Box::new(FunctionCallExpr {
                 callee,
                 args,
-                ty: remainder,
+                ty: (remainder, call_effects.into_iter().collect::<Vec<_>>()),
                 span: function_call_expr.span,
             })))
         }
@@ -389,10 +394,19 @@ fn type_check_function_signature(
 
     let effect = match signature.effect {
         EffectKind::Total(span) => EffectKind::Total(span),
-        EffectKind::NonTotal(effect) => match effect {
-            Ok(effect) => EffectKind::NonTotal(effect),
-            Err(_) => todo!(),
-        },
+        EffectKind::NonTotal(effects) => {
+            let mut typed_effects = Vec::new();
+            for effect in effects {
+                match effect {
+                    Ok(effect) => {
+                        typed_effects.push(effect);
+                    }
+                    Err(_) => todo!(),
+                }
+            }
+
+            EffectKind::NonTotal(typed_effects)
+        }
     };
 
     if has_errors {
@@ -474,8 +488,10 @@ fn type_check_function<'hir>(
 
     match &signature.effect {
         EffectKind::Total(_) => {}
-        EffectKind::NonTotal(effect) => {
-            effect_sources.pin().remove(&effect.id);
+        EffectKind::NonTotal(effects) => {
+            effects.iter().for_each(|effect| {
+                effect_sources.pin().remove(&effect.id);
+            });
         }
     }
 

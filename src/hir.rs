@@ -227,7 +227,7 @@ impl Stage for Lowered {
     type TypeId = Result<TypeId, ReferenceErrorInDefinition>;
     type Type = ();
     // TODO: Better error please
-    type Effect = Result<Effect, ()>;
+    type Effect = Vec<Result<Effect, ()>>;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,8 +236,8 @@ pub enum Typed {}
 impl Stage for Typed {
     type ReferenceInfo = ReferenceInfo<Typed>;
     type TypeId = TypeId;
-    type Type = Ty;
-    type Effect = Effect;
+    type Type = (Ty, Vec<EffectId>);
+    type Effect = Vec<Effect>;
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -325,8 +325,8 @@ impl Expr<Typed> {
                 kind: TyKind::Int,
                 span,
             },
-            Expr::Reference(hir_reference) => hir_reference.ty.clone(),
-            Expr::FunctionCall(hir_function_call_expr) => hir_function_call_expr.ty.clone(),
+            Expr::Reference(hir_reference) => hir_reference.ty.0.clone(),
+            Expr::FunctionCall(hir_function_call_expr) => hir_function_call_expr.ty.0.clone(),
         }
     }
 }
@@ -387,7 +387,7 @@ impl Block<Lowered> {
 pub struct FuncSignature {
     pub arg: Box<Ty>,
     pub return_type: Box<Ty>,
-    pub effect: EffectId,
+    pub effects: Vec<EffectId>,
 }
 
 /// Currently includes built in types only
@@ -474,14 +474,6 @@ impl EffectId {
     pub fn new(hash: usize) -> EffectId {
         EffectId(hash)
     }
-
-    pub fn total() -> EffectId {
-        EffectId(usize::MAX)
-    }
-
-    pub fn is_total(&self) -> bool {
-        self.0 == usize::MAX
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -501,6 +493,25 @@ impl Eq for Effect {}
 pub enum EffectKind<S: Stage> {
     Total(Span),
     NonTotal(S::Effect),
+}
+
+impl EffectKind<Lowered> {
+    fn ids(&self) -> Result<Vec<EffectId>, ReferenceErrorInDefinition> {
+        match self {
+            EffectKind::Total(_) => Ok(Vec::new()),
+            EffectKind::NonTotal(effects) => effects
+                .iter()
+                .map(|effect| {
+                    if let Ok(Effect { id, .. }) = effect {
+                        Ok(*id)
+                    } else {
+                        Err(())
+                    }
+                })
+                .collect::<Result<Vec<_>, ()>>()
+                .map_err(|_| ReferenceErrorInDefinition),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -556,17 +567,22 @@ impl FunctionSignature<Lowered> {
             })
             .collect::<Vec<_>>();
 
-        let effect = match ast.effect {
-            Some(parse::Effect::Ident(ident)) => EffectKind::NonTotal(
-                context
-                    .get_effect(ident.value)
-                    .map(|id| Effect {
-                        id,
-                        identifier: ident,
+        let effect = match ast.effects {
+            Some(parse::Effects::Ident(idents)) => EffectKind::NonTotal(
+                idents
+                    .into_iter()
+                    .map(|ident| {
+                        context
+                            .get_effect(ident.value)
+                            .map(|id| Effect {
+                                id,
+                                identifier: ident,
+                            })
+                            .ok_or(())
                     })
-                    .ok_or(()),
+                    .collect(),
             ),
-            Some(parse::Effect::Total(span)) => EffectKind::Total(span),
+            Some(parse::Effects::Total(span)) => EffectKind::Total(span),
             None => EffectKind::Total(Span::new(return_type.span.end, return_type.span.end + 1)),
         };
 
@@ -599,13 +615,7 @@ impl FunctionSignature<Lowered> {
                             span: self.return_type.span,
                         }),
                         return_type: Box::new(return_type),
-                        effect: match &self.effect {
-                            EffectKind::Total(_) => EffectId::total(),
-                            EffectKind::NonTotal(effect) => effect
-                                .as_ref()
-                                .map(|effect| effect.id)
-                                .map_err(|_| ReferenceErrorInDefinition)?,
-                        },
+                        effects: self.effect.ids()?,
                     },
                 },
                 span: self.span,
@@ -622,19 +632,10 @@ impl FunctionSignature<Lowered> {
             //
             // Meaning currying an effect operation itself is just like calling any regular
             // old function until the last parameter is supplied
-            let (is_effect_operation, effect) = if arg_count == 0 {
-                (
-                    is_effect_operation,
-                    match &self.effect {
-                        EffectKind::Total(_) => EffectId::total(),
-                        EffectKind::NonTotal(effect) => effect
-                            .as_ref()
-                            .map(|effect| effect.id)
-                            .map_err(|_| ReferenceErrorInDefinition)?,
-                    },
-                )
+            let (is_effect_operation, effects) = if arg_count == 0 {
+                (is_effect_operation, self.effect.ids()?)
             } else {
-                (false, EffectId::total())
+                (false, Vec::new())
             };
 
             ty = Ty {
@@ -644,7 +645,7 @@ impl FunctionSignature<Lowered> {
                     sig: FuncSignature {
                         arg: Box::new(arg_ty),
                         return_type: Box::new(ty),
-                        effect,
+                        effects,
                     },
                 },
             };
@@ -721,10 +722,10 @@ impl EffectDefinition<Lowered> {
         let useless_scope = context.enter();
 
         let signature = FunctionSignature {
-            effect: EffectKind::NonTotal(Ok(Effect {
+            effect: EffectKind::NonTotal(vec![Ok(Effect {
                 id,
                 identifier: ast.name,
-            })),
+            })]),
             ..FunctionSignature::from_ast(ast.operation.signature, &useless_scope)
         };
 

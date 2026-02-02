@@ -6,37 +6,11 @@ use crate::{
 };
 
 use birdsong_ecma::{
-    EcmaArrowFunctionExpression, EcmaAst, EcmaCallExpression, EcmaExpression,
-    EcmaExpressionStatement, EcmaFormalParameter, EcmaFormalParameters, EcmaFunctionStatement,
-    EcmaIdentifierExpression, EcmaNumericLiteral, EcmaNumericLiteralKind,
-    EcmaObjectLiteralExpression, EcmaReturnStatement, EcmaStatement, EcmaYieldExpression,
+    EcmaAst, EcmaCallExpression, EcmaExpression, EcmaExpressionStatement, EcmaFormalParameter,
+    EcmaFormalParameters, EcmaFunctionStatement, EcmaIdentifierExpression, EcmaNumericLiteral,
+    EcmaNumericLiteralKind, EcmaObjectLiteralExpression, EcmaReturnStatement, EcmaStatement,
+    EcmaYieldExpression,
 };
-
-#[derive(Debug)]
-struct NeedsContinutation {
-    effect: EcmaObjectLiteralExpression,
-}
-
-impl NeedsContinutation {
-    fn with_continutation(self, continutation: Vec<EcmaStatement>) -> EcmaStatement {
-        let mut object = self.effect.object;
-
-        object.insert(
-            "cont",
-            EcmaExpression::ArrowFunctionExpression(Box::new(EcmaArrowFunctionExpression {
-                // TODO: parameters are not meant to be empty
-                params: EcmaFormalParameters { items: Vec::new() },
-                body: continutation,
-            })),
-        );
-
-        EcmaStatement::ReturnStatement(Box::new(EcmaReturnStatement {
-            argument: Some(EcmaExpression::ObjectLiteralExpression(Box::new(
-                birdsong_ecma::EcmaObjectLiteralExpression { object },
-            ))),
-        }))
-    }
-}
 
 pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
     let effect_names = hir
@@ -150,24 +124,30 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                     if let TyKind::Fn {
                         sig,
                         is_effect_operation,
-                    } = &reference.ty.kind
+                    } = &reference.ty.0.kind
                         && *is_effect_operation
                     {
+                        assert!(
+                            sig.effects.len() == 1,
+                            "effect operations should be guranteed to only have one effect"
+                        );
+
                         return EcmaExpression::YieldExpression(Box::new(EcmaYieldExpression {
+                            star: false,
                             argument: Some(EcmaExpression::ObjectLiteralExpression(Box::new(
                                 EcmaObjectLiteralExpression {
                                     object: BTreeMap::from([
                                         (
                                             "eff",
                                             EcmaExpression::NumericLiteral(Box::new(
-                                                ecma_effect_hash(&[], sig.effect),
+                                                ecma_effect_hash(&[], sig.effects[0]),
                                             )),
                                         ),
                                         (
                                             "__hack",
                                             EcmaExpression::StringLiteral(Box::new(
                                                 birdsong_ecma::EcmaStringLiteral {
-                                                    value: effect_names[sig.effect.0]
+                                                    value: effect_names[sig.effects[0].0]
                                                         .clone()
                                                         .into(),
                                                 },
@@ -191,23 +171,33 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                 let expression =
                     generate_ecma_from_expr(&function_call_expr.callee, scope, effect_names);
 
-                if function_call_expr.args.is_empty() {
-                    return EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
+                let ecma_expr = if function_call_expr.args.is_empty() {
+                    EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
                         callee: expression,
                         arguments: vec![],
-                    }));
-                }
+                    }))
+                } else {
+                    function_call_expr
+                        .args
+                        .iter()
+                        .map(|argument| {
+                            vec![generate_ecma_from_expr(argument, scope, effect_names)]
+                        })
+                        .fold(expression, |callee, argument| {
+                            EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
+                                callee,
+                                arguments: argument,
+                            }))
+                        })
+                };
 
-                function_call_expr
-                    .args
-                    .iter()
-                    .map(|argument| vec![generate_ecma_from_expr(argument, scope, effect_names)])
-                    .fold(expression, |callee, argument| {
-                        EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
-                            callee,
-                            arguments: argument,
-                        }))
-                    })
+                match function_call_expr.ty.1.is_empty() {
+                    true => ecma_expr,
+                    false => EcmaExpression::YieldExpression(Box::new(EcmaYieldExpression {
+                        star: true,
+                        argument: Some(ecma_expr),
+                    })),
+                }
             }
         }
     }

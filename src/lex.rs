@@ -45,6 +45,9 @@ pub enum Token {
     #[token(";")]
     Semi,
 
+    #[token("|")]
+    Bar,
+
     #[regex(r"[1-9][_1-9]*", |lex| lex.slice().parse::<i64>().unwrap())]
     Int(i64),
 
@@ -76,6 +79,7 @@ impl fmt::Display for Token {
             Token::Comma => f.write_str("`,`"),
             Token::Colon => f.write_str("`:`"),
             Token::Semi => f.write_str("`;`"),
+            Token::Bar => f.write_str("`|`"),
             Token::Unexpected(char) => write!(f, "`{char}`"),
             Token::Int(_) => f.write_str("integer literal"),
             Token::Ident(_) => f.write_str("identity"),

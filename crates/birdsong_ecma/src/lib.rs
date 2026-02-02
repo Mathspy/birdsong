@@ -400,12 +400,18 @@ impl Display for EcmaObjectLiteralExpression {
 
 #[derive(Debug)]
 pub struct EcmaYieldExpression {
+    pub star: bool,
     pub argument: Option<EcmaExpression>,
 }
 
 impl Display for EcmaYieldExpression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "yield ")?;
+        f.write_str("yield")?;
+        if self.star {
+            f.write_str("* ")?;
+        } else {
+            f.write_char(' ')?;
+        }
         if let Some(argument) = &self.argument {
             argument.fmt(f)?;
         }

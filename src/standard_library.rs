@@ -5,7 +5,7 @@ use lasso::ThreadedRodeo;
 
 use crate::{
     Scope,
-    hir::{self, EffectId, FuncSignature, ReferenceInfoSource, TyKind},
+    hir::{self, FuncSignature, ReferenceInfoSource, TyKind},
     span::Span,
 };
 
@@ -54,12 +54,12 @@ impl hir::RootScope {
                                             // int type is builtin
                                             span: Span::builtin(),
                                         }),
-                                        effect: EffectId::total(),
+                                        effects: Vec::new(),
                                     },
                                 },
                                 span: Span::builtin(),
                             }),
-                            effect: EffectId::total(),
+                            effects: Vec::new(),
                         },
                     },
                     // add function's definition is builtin

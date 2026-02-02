@@ -79,16 +79,16 @@ impl Type {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Effect {
+pub enum Effects {
     Total(Span),
-    Ident(Identifier),
+    Ident(Vec<Identifier>),
 }
 
 #[derive(Debug, PartialEq)]
 pub struct FunctionSignature {
     pub args: FunctionArguments,
     pub return_type: Option<Type>,
-    pub effect: Option<Effect>,
+    pub effects: Option<Effects>,
     pub span: Span,
 }
 
@@ -471,6 +471,28 @@ impl Parser {
         }
     }
 
+    fn parse_effects(&mut self) -> Result<Option<Effects>, ParseError> {
+        match self.peek() {
+            (Token::Eff, _) => {
+                self.skip(1);
+                let (ident, span) = self.eat_identifier()?;
+
+                let mut effects = vec![Identifier { value: ident, span }];
+
+                while let (Token::Bar, _) = self.peek() {
+                    self.skip(1);
+
+                    let (ident, span) = self.eat_identifier()?;
+
+                    effects.push(Identifier { value: ident, span });
+                }
+
+                Ok(Some(Effects::Ident(effects)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn parse_block(&mut self) -> Result<Block, ParseError> {
         let (_, Span { start, .. }) = self.eat_token_match_type(Token::BraceOpen)?;
 
@@ -529,23 +551,13 @@ impl Parser {
             })
         })?;
 
-        let (return_type, effect) = match self.peek() {
+        let (return_type, effects) = match self.peek() {
             (Token::Arrow, _) => {
                 self.skip(1);
 
                 let return_type = self.parse_type()?;
 
-                if let (Token::Eff, _) = self.peek() {
-                    self.skip(1);
-                    let (ident, span) = self.eat_identifier()?;
-
-                    (
-                        Some(return_type),
-                        Some(Effect::Ident(Identifier { value: ident, span })),
-                    )
-                } else {
-                    (Some(return_type), None)
-                }
+                (Some(return_type), self.parse_effects()?)
             }
             (Token::BraceOpen, _) => (None, None),
             (token, span) => {
@@ -570,7 +582,7 @@ impl Parser {
                 span: Span::new(args_start, args_end),
             },
             return_type,
-            effect,
+            effects,
         })
     }
 
@@ -745,7 +757,7 @@ mod tests {
                             value: interner.get("int").unwrap(),
                             span: Span::new(13, 16)
                         })),
-                        effect: None,
+                        effects: None,
                         span: Span::new(7, 16),
                     },
                     body: Block {

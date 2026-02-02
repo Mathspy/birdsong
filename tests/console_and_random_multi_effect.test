@@ -1,0 +1,54 @@
+effect Console {
+    fn log(input: int) -> ();
+}
+
+effect Random {
+    fn rng() -> int;
+}
+
+fn one_two() -> int eff Console | Random {
+    log(1);
+    log(2);
+    log(rng());
+
+    3
+}
+
+fn test() -> int eff Console | Random {
+    log(one_two());
+    one_two();
+
+    add(4, 5)
+}
+----------------------------------------
+---------------GENERATED----------------
+const add = (a) => (b) => a + b;
+
+function* one_two() {
+  yield { __hack: "Console", arg1: 1, eff: 0x0 };
+  yield { __hack: "Console", arg1: 2, eff: 0x0 };
+  yield {
+    __hack: "Console",
+    arg1: yield { __hack: "Random", arg1: null, eff: 0x0 },
+    eff: 0x0,
+  };
+  return 3;
+}
+function* test() {
+  yield { __hack: "Console", arg1: yield* one_two(null), eff: 0x0 };
+  yield* one_two(null);
+  return add(4)(5);
+}
+---------------OUTPUT-------------------
+9
+---------------EFFECTS------------------
+log(1)
+log(2)
+rng() = 15
+log(15)
+log(3)
+log(1)
+log(2)
+rng() = 9
+log(9)
+----------------------------------------
