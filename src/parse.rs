@@ -438,7 +438,10 @@ impl Parser {
                     }));
 
                     match self.peek() {
-                        (Token::BraceClose, _) | (Token::Semi, _) => break,
+                        (Token::BraceClose, _)
+                        | (Token::Semi, _)
+                        | (Token::Comma, _)
+                        | (Token::ParenClose, _) => break,
                         (Token::ParenOpen, _) => continue,
                         _ => todo!("i don't know lol"),
                     }
