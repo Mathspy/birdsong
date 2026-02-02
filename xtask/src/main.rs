@@ -58,6 +58,12 @@ const ECMA_ORCHESTRATOR: &str = r#"
         return self;
     }
 
+    // Simple logger for stderr
+    function logToStderr(output) {
+        const encoder = new TextEncoder();
+        const data = encoder.encode(output);
+        Deno.stderr.writeSync(data);
+    }
 
     // Effect handler for tests. Handles all effects we expect to encounter in tests
     function test_handler(gen) {
@@ -68,17 +74,13 @@ const ECMA_ORCHESTRATOR: &str = r#"
 
         while (!done) {
             if (value.eff === 0x76efbbb3) { // Console
-                const encoder = new TextEncoder();
-                const data = encoder.encode(`log(${value.arg1})\n`);
-                Deno.stderr.writeSync(data);
+                logToStderr(`log(${value.arg1})\n`);
 
                 ({ value, done } = gen.next(null));
             } else if (value.eff === 0xe6056d2e) { // Random
                 let num = rng.gen_int_max(100);
 
-                const encoder = new TextEncoder();
-                const data = encoder.encode(`rng() = ${num}\n`);
-                Deno.stderr.writeSync(data);
+                logToStderr(`rng() = ${num}\n`);
 
                 ({ value, done } = gen.next(num));
             } else {
