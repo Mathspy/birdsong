@@ -1,0 +1,22 @@
+effect Random {
+    fn rng() -> int;
+}
+
+fn test() -> int eff Random {
+    add(rng(), rng())
+}
+----------------------------------------
+---------------GENERATED----------------
+const add = (a) => (b) => a + b;
+
+function* test() {
+  return add(yield { arg1: null, eff: 0x655e4167 })(
+    yield { arg1: null, eff: 0x655e4167 },
+  );
+}
+---------------OUTPUT-------------------
+24
+---------------EFFECTS------------------
+rng() = 15
+rng() = 9
+----------------------------------------

@@ -29,15 +29,58 @@ const ERRORS_SECTION_DELIMITED: &str = "---------------ERRORS-------------------
 /// below
 const ECMA_ORCHESTRATOR: &str = r#"
 (() => {
+    // PCG random number generator based on the one described on Wikipedia here:
+    // https://en.wikipedia.org/wiki/Permuted_congruential_generator
+    function rotr32(x, r) {
+        return (x >> r) | BigInt.asUintN(32, x << ((~r + 1n) & 31n));
+    }
+
+    const MULTI = 6364136223846793005n;
+    const INC = 1442695040888963407n;
+
+    function rand() {
+        let state = 0x4d595df4d0f33173n;
+
+        let self = {
+            gen_u32() {
+                let x = state;
+                let count = x >> 59n;
+                state = BigInt.asUintN(64, x * MULTI + INC);
+                x ^= x >> 18n;
+                return Number(rotr32(BigInt.asUintN(32, x >> 27n), count));
+            },
+            gen_int_max(max) {
+                let percentage = self.gen_u32() / 4294967295;
+                return Math.floor(percentage * max);
+            },
+        };
+
+        return self;
+    }
+
+
+    // Effect handler for tests. Handles all effects we expect to encounter in tests
     function test_handler(gen) {
-        let { value, done } = gen.next()
+        let { value, done } = gen.next();
+
+        // Here lives the handler's state
+        let rng = rand();
 
         while (!done) {
-            if (value.eff === 0xc7867c9d) {
+            if (value.eff === 0xc7867c9d) { // Console
                 const encoder = new TextEncoder();
                 const data = encoder.encode(`log(${value.arg1})\n`);
                 Deno.stderr.writeSync(data);
+
                 ({ value, done } = gen.next(null));
+            } else if (value.eff === 0x655E4167) { // Random
+                let num = rng.gen_int_max(100);
+
+                const encoder = new TextEncoder();
+                const data = encoder.encode(`rng() = ${num}\n`);
+                Deno.stderr.writeSync(data);
+
+                ({ value, done } = gen.next(num));
             } else {
                 throw Error("unexpected effect " + value.eff);
             }
