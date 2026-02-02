@@ -32,36 +32,30 @@ impl hir::RootScope {
             builtin_references: [(
                 interner.get_or_intern("add"),
                 hir::Ty {
-                    kind: TyKind::Fn {
-                        is_effect_operation: false,
-                        sig: FuncSignature {
-                            arg: Box::new(hir::Ty {
-                                kind: TyKind::Int,
-                                // int type is builtin
-                                span: Span::builtin(),
+                    kind: TyKind::Fn(FuncSignature {
+                        arg: Box::new(hir::Ty {
+                            kind: TyKind::Int,
+                            // int type is builtin
+                            span: Span::builtin(),
+                        }),
+                        return_type: Box::new(hir::Ty {
+                            kind: TyKind::Fn(FuncSignature {
+                                arg: Box::new(hir::Ty {
+                                    kind: TyKind::Int,
+                                    // int type is builtin
+                                    span: Span::builtin(),
+                                }),
+                                return_type: Box::new(hir::Ty {
+                                    kind: TyKind::Int,
+                                    // int type is builtin
+                                    span: Span::builtin(),
+                                }),
+                                effects: Vec::new(),
                             }),
-                            return_type: Box::new(hir::Ty {
-                                kind: TyKind::Fn {
-                                    is_effect_operation: false,
-                                    sig: FuncSignature {
-                                        arg: Box::new(hir::Ty {
-                                            kind: TyKind::Int,
-                                            // int type is builtin
-                                            span: Span::builtin(),
-                                        }),
-                                        return_type: Box::new(hir::Ty {
-                                            kind: TyKind::Int,
-                                            // int type is builtin
-                                            span: Span::builtin(),
-                                        }),
-                                        effects: Vec::new(),
-                                    },
-                                },
-                                span: Span::builtin(),
-                            }),
-                            effects: Vec::new(),
-                        },
-                    },
+                            span: Span::builtin(),
+                        }),
+                        effects: Vec::new(),
+                    }),
                     // add function's definition is builtin
                     span: Span::builtin(),
                 },

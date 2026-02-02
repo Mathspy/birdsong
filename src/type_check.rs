@@ -31,7 +31,7 @@ impl fmt::Display for TyKind {
                     f.write_str("`int`")
                 }
             }
-            TyKind::Fn { sig, .. } => {
+            TyKind::Fn(sig) => {
                 f.write_str("`fn(")?;
                 write!(f, "{:#}", sig.arg.kind)?;
                 f.write_str(") -> ")?;
@@ -282,13 +282,7 @@ fn type_check_expr<'hir>(
             let remainder = loop {
                 let span = function_type.span;
                 match (function_type.kind, args_types.next()) {
-                    (
-                        TyKind::Fn {
-                            sig: func_signature,
-                            ..
-                        },
-                        Some(arg_inferred_type),
-                    ) => {
+                    (TyKind::Fn(func_signature), Some(arg_inferred_type)) => {
                         match arg_inferred_type {
                             Ok(arg) => {
                                 let actual_type = arg.ty();
@@ -534,7 +528,6 @@ fn type_check_effect_definition(
 ) -> Result<EffectDefinition<Typed>, ()> {
     Ok(EffectDefinition {
         id: effect_definition.id,
-        hash: effect_definition.hash,
         name: effect_definition.name,
         operation: type_check_effect_operation(effect_definition.operation, errors)?,
         span: effect_definition.span,

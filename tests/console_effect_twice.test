@@ -10,11 +10,14 @@ fn test() -> int eff Console {
 }
 ----------------------------------------
 ---------------GENERATED----------------
+function* log(input) {
+  return yield { arg1: input, eff: 0x76efbbb3 };
+}
 const add = (a) => (b) => a + b;
 
 function* test() {
-  yield { __hack: "Console", arg1: 42, eff: 0x0 };
-  yield { __hack: "Console", arg1: 67, eff: 0x0 };
+  yield* log(42);
+  yield* log(67);
   return add(4)(5);
 }
 ---------------OUTPUT-------------------

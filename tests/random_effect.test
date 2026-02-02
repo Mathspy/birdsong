@@ -7,12 +7,13 @@ fn test() -> int eff Random {
 }
 ----------------------------------------
 ---------------GENERATED----------------
+function* rng() {
+  return yield { eff: 0xe6056d2e };
+}
 const add = (a) => (b) => a + b;
 
 function* test() {
-  return add(yield { __hack: "Random", arg1: null, eff: 0x0 })(
-    yield { __hack: "Random", arg1: null, eff: 0x0 },
-  );
+  return add(yield* rng(null))(yield* rng(null));
 }
 ---------------OUTPUT-------------------
 24

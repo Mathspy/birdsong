@@ -22,20 +22,22 @@ fn test() -> int eff Console | Random {
 }
 ----------------------------------------
 ---------------GENERATED----------------
+function* log(input) {
+  return yield { arg1: input, eff: 0x76efbbb3 };
+}
+function* rng() {
+  return yield { eff: 0xe6056d2e };
+}
 const add = (a) => (b) => a + b;
 
 function* one_two() {
-  yield { __hack: "Console", arg1: 1, eff: 0x0 };
-  yield { __hack: "Console", arg1: 2, eff: 0x0 };
-  yield {
-    __hack: "Console",
-    arg1: yield { __hack: "Random", arg1: null, eff: 0x0 },
-    eff: 0x0,
-  };
+  yield* log(1);
+  yield* log(2);
+  yield* log(yield* rng(null));
   return 3;
 }
 function* test() {
-  yield { __hack: "Console", arg1: yield* one_two(null), eff: 0x0 };
+  yield* log(yield* one_two(null));
   yield* one_two(null);
   return add(4)(5);
 }

@@ -67,13 +67,13 @@ const ECMA_ORCHESTRATOR: &str = r#"
         let rng = rand();
 
         while (!done) {
-            if (value.__hack === "Console") { // Console
+            if (value.eff === 0x76efbbb3) { // Console
                 const encoder = new TextEncoder();
                 const data = encoder.encode(`log(${value.arg1})\n`);
                 Deno.stderr.writeSync(data);
 
                 ({ value, done } = gen.next(null));
-            } else if (value.__hack === "Random") { // Random
+            } else if (value.eff === 0xe6056d2e) { // Random
                 let num = rng.gen_int_max(100);
 
                 const encoder = new TextEncoder();

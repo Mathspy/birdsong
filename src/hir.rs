@@ -395,10 +395,7 @@ pub struct FuncSignature {
 pub enum TyKind {
     Unit,
     Int,
-    Fn {
-        sig: FuncSignature,
-        is_effect_operation: bool,
-    },
+    Fn(FuncSignature),
 }
 
 #[derive(Clone, Debug)]
@@ -471,8 +468,8 @@ pub struct FunctionArguments<S: Stage> {
 pub struct EffectId(pub usize);
 
 impl EffectId {
-    pub fn new(hash: usize) -> EffectId {
-        EffectId(hash)
+    pub fn new(id: usize) -> EffectId {
+        EffectId(id)
     }
 }
 
@@ -598,26 +595,19 @@ impl FunctionSignature<Lowered> {
         }
     }
 
-    fn as_ty(
-        &self,
-        types: &ConcurrentVec<Ty>,
-        is_effect_operation: bool,
-    ) -> Result<Ty, ReferenceErrorInDefinition> {
+    fn as_ty(&self, types: &ConcurrentVec<Ty>) -> Result<Ty, ReferenceErrorInDefinition> {
         let return_type = types[self.return_type.id?.0].clone();
 
         if self.args.items.is_empty() {
             return Ok(Ty {
-                kind: TyKind::Fn {
-                    is_effect_operation,
-                    sig: FuncSignature {
-                        arg: Box::new(Ty {
-                            kind: TyKind::Unit,
-                            span: self.return_type.span,
-                        }),
-                        return_type: Box::new(return_type),
-                        effects: self.effect.ids()?,
-                    },
-                },
+                kind: TyKind::Fn(FuncSignature {
+                    arg: Box::new(Ty {
+                        kind: TyKind::Unit,
+                        span: self.return_type.span,
+                    }),
+                    return_type: Box::new(return_type),
+                    effects: self.effect.ids()?,
+                }),
                 span: self.span,
             });
         }
@@ -628,26 +618,23 @@ impl FunctionSignature<Lowered> {
 
             let arg_ty = types[id.0].clone();
 
-            // Only the last call to an effect operation can be an effect operation
+            // A curried incomplete function cannot cause effects so only call/parameter has effects
             //
             // Meaning currying an effect operation itself is just like calling any regular
             // old function until the last parameter is supplied
-            let (is_effect_operation, effects) = if arg_count == 0 {
-                (is_effect_operation, self.effect.ids()?)
+            let effects = if arg_count == 0 {
+                self.effect.ids()?
             } else {
-                (false, Vec::new())
+                Vec::new()
             };
 
             ty = Ty {
                 span: arg_ty.span,
-                kind: TyKind::Fn {
-                    is_effect_operation,
-                    sig: FuncSignature {
-                        arg: Box::new(arg_ty),
-                        return_type: Box::new(ty),
-                        effects,
-                    },
-                },
+                kind: TyKind::Fn(FuncSignature {
+                    arg: Box::new(arg_ty),
+                    return_type: Box::new(ty),
+                    effects,
+                }),
             };
         }
 
@@ -674,7 +661,7 @@ impl Function<Lowered> {
             ast.name.value,
             ReferenceInfo {
                 ty: signature
-                    .as_ty(&context.types, false)
+                    .as_ty(&context.types)
                     .map(|ty| context.push_type(ty)),
                 _source: ReferenceInfoSource::Function,
             },
@@ -700,7 +687,6 @@ pub struct EffectOperation<S: Stage> {
 #[derive(Debug, PartialEq)]
 pub struct EffectDefinition<S: Stage> {
     pub id: EffectId,
-    pub hash: u64,
     pub name: Identifier,
     pub operation: EffectOperation<S>,
 
@@ -712,8 +698,6 @@ impl EffectDefinition<Lowered> {
         ast: parse::EffectDefinition,
         context: &AstLoweringContext,
     ) -> EffectDefinition<Lowered> {
-        let hash = 0;
-
         let id = context.new_effect(ast.name.value);
 
         // FunctionSignature::from_ast expects to be one scope deeper so it may add the arguments
@@ -733,7 +717,7 @@ impl EffectDefinition<Lowered> {
             ast.operation.name.value,
             ReferenceInfo {
                 ty: signature
-                    .as_ty(&context.types, true)
+                    .as_ty(&context.types)
                     .map(|ty| context.push_type(ty)),
                 _source: ReferenceInfoSource::EffectOperation,
             },
@@ -741,7 +725,6 @@ impl EffectDefinition<Lowered> {
 
         EffectDefinition {
             id,
-            hash,
             name: ast.name,
             operation: EffectOperation {
                 name: ast.operation.name,
