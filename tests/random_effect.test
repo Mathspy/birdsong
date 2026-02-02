@@ -10,8 +10,8 @@ fn test() -> int eff Random {
 const add = (a) => (b) => a + b;
 
 function* test() {
-  return add(yield { arg1: null, eff: 0x655e4167 })(
-    yield { arg1: null, eff: 0x655e4167 },
+  return add(yield { __hack: "Random", arg1: null, eff: 0x0 })(
+    yield { __hack: "Random", arg1: null, eff: 0x0 },
   );
 }
 ---------------OUTPUT-------------------

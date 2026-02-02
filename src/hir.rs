@@ -711,11 +711,7 @@ impl EffectDefinition<Lowered> {
         ast: parse::EffectDefinition,
         context: &AstLoweringContext,
     ) -> EffectDefinition<Lowered> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-
-        let mut hasher = DefaultHasher::new();
-        ast.hash(&mut hasher);
-        let hash = hasher.finish();
+        let hash = 0;
 
         let id = context.new_effect(ast.name.value);
 

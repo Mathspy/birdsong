@@ -12,7 +12,7 @@ fn test() -> int eff Console {
 const add = (a) => (b) => a + b;
 
 function* test() {
-  yield { arg1: 42, eff: 0xc7867c9d };
+  yield { __hack: "Console", arg1: 42, eff: 0x0 };
   return add(4)(5);
 }
 ---------------OUTPUT-------------------

@@ -208,6 +208,7 @@ pub enum EcmaExpression {
     CallExpression(Box<EcmaCallExpression>),
     ArrowFunctionExpression(Box<EcmaArrowFunctionExpression>),
     NumericLiteral(Box<EcmaNumericLiteral>),
+    StringLiteral(Box<EcmaStringLiteral>),
     BinaryExpression(Box<EcmaBinaryExpression>),
     IdentifierExpression(Box<EcmaIdentifierExpression>),
     ObjectLiteralExpression(Box<EcmaObjectLiteralExpression>),
@@ -223,6 +224,7 @@ impl Display for EcmaExpression {
                 ecma_arrow_function_expression.fmt(f)
             }
             EcmaExpression::NumericLiteral(ecma_numeric_literal) => ecma_numeric_literal.fmt(f),
+            EcmaExpression::StringLiteral(ecma_string_literal) => ecma_string_literal.fmt(f),
             EcmaExpression::BinaryExpression(ecma_binary_expression) => {
                 ecma_binary_expression.fmt(f)
             }
@@ -319,6 +321,17 @@ impl Display for EcmaNumericLiteral {
                 }
             }
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct EcmaStringLiteral {
+    pub value: Cow<'static, str>,
+}
+
+impl Display for EcmaStringLiteral {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, r#""{}""#, self.value)
     }
 }
 

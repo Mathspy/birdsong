@@ -17,7 +17,7 @@ pub struct UnitLitExpr {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq, Clone, Copy, Hash)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub struct Identifier {
     pub value: InternedString,
 
@@ -64,7 +64,7 @@ pub struct Block {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq, Hash)]
+#[derive(Debug, PartialEq)]
 pub enum Type {
     Unit(Span),
     Ident(Identifier),
@@ -78,13 +78,13 @@ impl Type {
     }
 }
 
-#[derive(Debug, PartialEq, Hash)]
+#[derive(Debug, PartialEq)]
 pub enum Effect {
     Total(Span),
     Ident(Identifier),
 }
 
-#[derive(Debug, PartialEq, Hash)]
+#[derive(Debug, PartialEq)]
 pub struct FunctionSignature {
     pub args: FunctionArguments,
     pub return_type: Option<Type>,
@@ -92,14 +92,14 @@ pub struct FunctionSignature {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq, Hash)]
+#[derive(Debug, PartialEq)]
 pub struct FunctionArgument {
     pub ident: Identifier,
     pub ty: Type,
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq, Hash)]
+#[derive(Debug, PartialEq)]
 pub struct FunctionArguments {
     pub items: Vec<FunctionArgument>,
     pub span: Span,
@@ -114,7 +114,7 @@ pub struct Function {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq, Hash)]
+#[derive(Debug, PartialEq)]
 pub struct EffectOperation {
     pub name: Identifier,
     pub signature: FunctionSignature,
@@ -122,7 +122,7 @@ pub struct EffectOperation {
     pub span: Span,
 }
 
-#[derive(Debug, PartialEq, Hash)]
+#[derive(Debug, PartialEq)]
 pub struct EffectDefinition {
     pub name: Identifier,
     pub operation: EffectOperation,

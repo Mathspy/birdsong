@@ -39,16 +39,21 @@ impl NeedsContinutation {
 }
 
 pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
-    let effect_hashes = hir.effects.iter().map(|def| def.hash).collect::<Vec<_>>();
+    let effect_names = hir
+        .effects
+        .iter()
+        .map(|def| env.interner.resolve(&def.name.value).to_owned())
+        .collect::<Vec<_>>();
 
-    fn ecma_effect_hash(hashes: &[u64], id: EffectId) -> EcmaNumericLiteral {
-        let hash = hashes[id.0];
+    // TODO: Builtin effects are causing us trouble :<
+    fn ecma_effect_hash(_hashes: &[u64], _id: EffectId) -> EcmaNumericLiteral {
+        // let hash = hashes[id.0];
 
-        let [a, b, c, d, _, _, _, _] = hash.to_be_bytes();
-        let ecma_safe_hash = u32::from_be_bytes([a, b, c, d]);
+        // let [a, b, c, d, _, _, _, _] = hash.to_be_bytes();
+        // let ecma_safe_hash = u32::from_be_bytes([a, b, c, d]);
 
         EcmaNumericLiteral {
-            kind: EcmaNumericLiteralKind::Int(i64::from(ecma_safe_hash)),
+            kind: EcmaNumericLiteralKind::Int(i64::from(0)),
             hex: true,
         }
     }
@@ -56,7 +61,7 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
     fn generate_ecma_from_function(
         function: &Function<Typed>,
         scope: &Scope,
-        effect_hashes: &[u64],
+        effect_names: &[String],
     ) -> EcmaStatement {
         let body = match &function.signature.effect {
             EffectKind::Total(_) => {
@@ -65,7 +70,7 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                         argument: Some(generate_ecma_from_expr(
                             &function.body.last_expr,
                             scope,
-                            effect_hashes,
+                            effect_names,
                         )),
                     },
                 ))]
@@ -77,7 +82,7 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                 .map(|stmt| match stmt {
                     Stmt::ExprStmt(expr) => {
                         EcmaStatement::ExpressionStatement(Box::new(EcmaExpressionStatement {
-                            expression: generate_ecma_from_expr(expr, scope, effect_hashes),
+                            expression: generate_ecma_from_expr(expr, scope, effect_names),
                         }))
                     }
                 })
@@ -86,7 +91,7 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                         argument: Some(generate_ecma_from_expr(
                             &function.body.last_expr,
                             scope,
-                            effect_hashes,
+                            effect_names,
                         )),
                     }))
                 }))
@@ -118,7 +123,7 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
     fn generate_ecma_from_expr(
         expr: &Expr<Typed>,
         scope: &Scope,
-        effect_hashes: &[u64],
+        effect_names: &[String],
     ) -> EcmaExpression {
         match expr {
             // TODO: Is this the best we can convert the unit type to?
@@ -155,7 +160,17 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                                         (
                                             "eff",
                                             EcmaExpression::NumericLiteral(Box::new(
-                                                ecma_effect_hash(effect_hashes, sig.effect),
+                                                ecma_effect_hash(&[], sig.effect),
+                                            )),
+                                        ),
+                                        (
+                                            "__hack",
+                                            EcmaExpression::StringLiteral(Box::new(
+                                                birdsong_ecma::EcmaStringLiteral {
+                                                    value: effect_names[sig.effect.0]
+                                                        .clone()
+                                                        .into(),
+                                                },
                                             )),
                                         ),
                                         (
@@ -163,7 +178,7 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                                             generate_ecma_from_expr(
                                                 &function_call_expr.args[0],
                                                 scope,
-                                                effect_hashes,
+                                                effect_names,
                                             ),
                                         ),
                                     ]),
@@ -174,7 +189,7 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                 }
 
                 let expression =
-                    generate_ecma_from_expr(&function_call_expr.callee, scope, effect_hashes);
+                    generate_ecma_from_expr(&function_call_expr.callee, scope, effect_names);
 
                 if function_call_expr.args.is_empty() {
                     return EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
@@ -186,7 +201,7 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                 function_call_expr
                     .args
                     .iter()
-                    .map(|argument| vec![generate_ecma_from_expr(argument, scope, effect_hashes)])
+                    .map(|argument| vec![generate_ecma_from_expr(argument, scope, effect_names)])
                     .fold(expression, |callee, argument| {
                         EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
                             callee,
@@ -208,7 +223,7 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
     let functions = hir
         .functions
         .iter()
-        .map(|function| generate_ecma_from_function(function, &env, &effect_hashes))
+        .map(|function| generate_ecma_from_function(function, &env, &effect_names))
         .collect::<Vec<_>>();
 
     let mut body = Vec::with_capacity(env.visted_builtin_functions.count() + hir.functions.len());
