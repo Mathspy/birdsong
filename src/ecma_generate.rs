@@ -6,10 +6,10 @@ use crate::{
 };
 
 use birdsong_ecma::{
-    EcmaArrowFunctionExpression, EcmaAst, EcmaCallExpression, EcmaDeclarationStatement,
-    EcmaDeclarationStatementKind, EcmaExpression, EcmaFormalParameter, EcmaFormalParameters,
+    EcmaArrowFunctionExpression, EcmaAst, EcmaCallExpression, EcmaExpression,
+    EcmaExpressionStatement, EcmaFormalParameter, EcmaFormalParameters, EcmaFunctionStatement,
     EcmaIdentifierExpression, EcmaNumericLiteral, EcmaNumericLiteralKind,
-    EcmaObjectLiteralExpression, EcmaReturnStatement, EcmaStatement,
+    EcmaObjectLiteralExpression, EcmaReturnStatement, EcmaStatement, EcmaYieldExpression,
 };
 
 #[derive(Debug)]
@@ -62,66 +62,56 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
             EffectKind::Total(_) => {
                 vec![EcmaStatement::ReturnStatement(Box::new(
                     EcmaReturnStatement {
-                        argument: Some(
-                            generate_ecma_from_expr(&function.body.last_expr, scope, effect_hashes)
-                                .expect("TODO"),
-                        ),
+                        argument: Some(generate_ecma_from_expr(
+                            &function.body.last_expr,
+                            scope,
+                            effect_hashes,
+                        )),
                     },
                 ))]
             }
-            EffectKind::NonTotal(_) => {
-                let last_expr =
-                    generate_ecma_from_expr(&function.body.last_expr, scope, effect_hashes)
-                        .expect("TODO");
-                let mut body = EcmaStatement::ReturnStatement(Box::new(EcmaReturnStatement {
-                    argument: Some(EcmaExpression::ObjectLiteralExpression(Box::new(
-                        EcmaObjectLiteralExpression {
-                            object: BTreeMap::from([
-                                ("eff", EcmaExpression::NullExpression),
-                                ("cont", last_expr),
-                            ]),
-                        },
-                    ))),
-                }));
-
-                for stmt in function.body.stmts.iter().rev() {
-                    let statement = match stmt {
-                        Stmt::ExprStmt(expr) => generate_ecma_from_expr(expr, scope, effect_hashes),
-                    };
-
-                    match statement {
-                        Ok(_) => todo!(),
-                        Err(needs_continutation) => {
-                            body = needs_continutation.with_continutation(vec![body])
-                        }
+            EffectKind::NonTotal(_) => function
+                .body
+                .stmts
+                .iter()
+                .map(|stmt| match stmt {
+                    Stmt::ExprStmt(expr) => {
+                        EcmaStatement::ExpressionStatement(Box::new(EcmaExpressionStatement {
+                            expression: generate_ecma_from_expr(expr, scope, effect_hashes),
+                        }))
                     }
-                }
-
-                vec![body]
-            }
+                })
+                .chain(std::iter::once_with(|| {
+                    EcmaStatement::ReturnStatement(Box::new(EcmaReturnStatement {
+                        argument: Some(generate_ecma_from_expr(
+                            &function.body.last_expr,
+                            scope,
+                            effect_hashes,
+                        )),
+                    }))
+                }))
+                .collect(),
         };
 
-        EcmaStatement::DeclarationStatement(Box::new(EcmaDeclarationStatement {
-            kind: EcmaDeclarationStatementKind::Const,
+        EcmaStatement::FunctionStatement(Box::new(EcmaFunctionStatement {
+            is_generator: matches!(function.signature.effect, EffectKind::NonTotal(_)),
             name: Cow::Owned(scope.interner.resolve(&function.name.value).to_owned()),
-            value: EcmaExpression::ArrowFunctionExpression(Box::new(EcmaArrowFunctionExpression {
-                params: EcmaFormalParameters {
-                    items: function
-                        .signature
-                        .args
-                        .items
-                        .iter()
-                        .map(|arg| EcmaFormalParameter {
-                            name: scope
-                                .interner
-                                .resolve(&arg.identifier.value)
-                                .to_owned()
-                                .into(),
-                        })
-                        .collect(),
-                },
-                body,
-            })),
+            params: EcmaFormalParameters {
+                items: function
+                    .signature
+                    .args
+                    .items
+                    .iter()
+                    .map(|arg| EcmaFormalParameter {
+                        name: scope
+                            .interner
+                            .resolve(&arg.identifier.value)
+                            .to_owned()
+                            .into(),
+                    })
+                    .collect(),
+            },
+            body,
         }))
     }
 
@@ -129,27 +119,25 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
         expr: &Expr<Typed>,
         scope: &Scope,
         effect_hashes: &[u64],
-    ) -> Result<EcmaExpression, NeedsContinutation> {
+    ) -> EcmaExpression {
         match expr {
             // TODO: Is this the best we can convert the unit type to?
             // Technically null occupies a similar role to the unit type, a type which is inhabited
             // by only one value.
-            Expr::UnitLit(_) => Ok(EcmaExpression::NullExpression),
-            Expr::IntLit(int) => Ok(EcmaExpression::NumericLiteral(Box::new(
-                EcmaNumericLiteral {
-                    kind: EcmaNumericLiteralKind::Int(int.value),
-                    hex: false,
-                },
-            ))),
-            Expr::Reference(reference) => Ok(EcmaExpression::IdentifierExpression(Box::new(
-                EcmaIdentifierExpression {
+            Expr::UnitLit(_) => EcmaExpression::NullExpression,
+            Expr::IntLit(int) => EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral {
+                kind: EcmaNumericLiteralKind::Int(int.value),
+                hex: false,
+            })),
+            Expr::Reference(reference) => {
+                EcmaExpression::IdentifierExpression(Box::new(EcmaIdentifierExpression {
                     id: scope
                         .interner
                         .resolve(&reference.identifier.value)
                         .to_owned()
                         .into(),
-                },
-            ))),
+                }))
+            }
             Expr::FunctionCall(function_call_expr) => {
                 if let Expr::Reference(reference) = &function_call_expr.callee {
                     scope.mark_visited_function(reference.identifier.value);
@@ -160,55 +148,51 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
                     } = &reference.ty.kind
                         && *is_effect_operation
                     {
-                        return Err(NeedsContinutation {
-                            effect: EcmaObjectLiteralExpression {
-                                object: BTreeMap::from([
-                                    (
-                                        "eff",
-                                        EcmaExpression::NumericLiteral(Box::new(ecma_effect_hash(
-                                            effect_hashes,
-                                            sig.effect,
-                                        ))),
-                                    ),
-                                    (
-                                        "arg1",
-                                        generate_ecma_from_expr(
-                                            &function_call_expr.args[0],
-                                            scope,
-                                            effect_hashes,
-                                        )?,
-                                    ),
-                                ]),
-                            },
-                        });
+                        return EcmaExpression::YieldExpression(Box::new(EcmaYieldExpression {
+                            argument: Some(EcmaExpression::ObjectLiteralExpression(Box::new(
+                                EcmaObjectLiteralExpression {
+                                    object: BTreeMap::from([
+                                        (
+                                            "eff",
+                                            EcmaExpression::NumericLiteral(Box::new(
+                                                ecma_effect_hash(effect_hashes, sig.effect),
+                                            )),
+                                        ),
+                                        (
+                                            "arg1",
+                                            generate_ecma_from_expr(
+                                                &function_call_expr.args[0],
+                                                scope,
+                                                effect_hashes,
+                                            ),
+                                        ),
+                                    ]),
+                                },
+                            ))),
+                        }));
                     }
                 }
 
                 let expression =
-                    generate_ecma_from_expr(&function_call_expr.callee, scope, effect_hashes)
-                        .expect("TODO");
+                    generate_ecma_from_expr(&function_call_expr.callee, scope, effect_hashes);
 
                 if function_call_expr.args.is_empty() {
-                    return Ok(EcmaExpression::CallExpression(Box::new(
-                        EcmaCallExpression {
-                            callee: expression,
-                            arguments: vec![],
-                        },
-                    )));
+                    return EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
+                        callee: expression,
+                        arguments: vec![],
+                    }));
                 }
 
-                Ok(function_call_expr
+                function_call_expr
                     .args
                     .iter()
-                    .map(|argument| {
-                        vec![generate_ecma_from_expr(argument, scope, effect_hashes).expect("TODO")]
-                    })
+                    .map(|argument| vec![generate_ecma_from_expr(argument, scope, effect_hashes)])
                     .fold(expression, |callee, argument| {
                         EcmaExpression::CallExpression(Box::new(EcmaCallExpression {
                             callee,
                             arguments: argument,
                         }))
-                    }))
+                    })
             }
         }
     }

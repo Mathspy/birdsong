@@ -9,12 +9,12 @@ fn test() -> int {
 ---------------GENERATED----------------
 const add = (a) => (b) => a + b;
 
-const nine = () => {
+function nine() {
   return add(4)(5);
-};
-const test = () => {
+}
+function test() {
   return nine(null);
-};
+}
 ---------------OUTPUT-------------------
 9
 ----------------------------------------

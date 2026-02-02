@@ -27,33 +27,36 @@ const ERRORS_SECTION_DELIMITED: &str = "---------------ERRORS-------------------
 /// Orchestrators are also necessary to communicate between the host language/application and
 /// Birdsong. In the case of tests, we use them to get information out of the test as can be seen
 /// below
-const ECMA_ORCHESTRATOR: &str = r#"(() => {
-    let cont = test;
-    while (true) {
-        let maybe_eff = cont();
-        cont = maybe_eff.cont;
+const ECMA_ORCHESTRATOR: &str = r#"
+(() => {
+    function test_handler(gen) {
+        let { value, done } = gen.next()
 
-        // TODO:
-        // This next section is a hack until we emit information about what kind of program we
-        // generated _somewhere_
-        if (typeof maybe_eff.eff === "undefined") {
-            cont = maybe_eff;
-            break;
+        while (!done) {
+            if (value.eff === 0xc7867c9d) {
+                const encoder = new TextEncoder();
+                const data = encoder.encode(`log(${value.arg1})\n`);
+                Deno.stderr.writeSync(data);
+                ({ value, done } = gen.next(null));
+            } else {
+                throw Error("unexpected effect " + value.eff);
+            }
         }
-        // end hack
 
-        if (maybe_eff.eff === 0xc7867c9d) {
-            const encoder = new TextEncoder();
-            const data = encoder.encode(`log(${maybe_eff.arg1})\n`);
-            Deno.stderr.writeSync(data);
-        } else if (maybe_eff.eff === null) {
-            break;
-        } else {
-            throw Error("unexpected effect " + maybe_eff.eff);
-        }
+        return value;
     }
 
-    console.log(cont)
+    let output = test();
+
+    // TODO:
+    // This next section is a hack until we emit information about what kind of program we
+    // generated _somewhere_
+    if (typeof output[Symbol.iterator] === "function") {
+        output = test_handler(output);
+    }
+    // end hack
+
+    console.log(output);
 })();"#;
 
 fn dir_from_root<P>(dir: P) -> PathBuf

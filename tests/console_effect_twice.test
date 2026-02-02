@@ -12,21 +12,11 @@ fn test() -> int eff Console {
 ---------------GENERATED----------------
 const add = (a) => (b) => a + b;
 
-const test = () => {
-  return {
-    arg1: 42,
-    cont: () => {
-      return {
-        arg1: 67,
-        cont: () => {
-          return { cont: add(4)(5), eff: null };
-        },
-        eff: 0xc7867c9d,
-      };
-    },
-    eff: 0xc7867c9d,
-  };
-};
+function* test() {
+  yield { arg1: 42, eff: 0xc7867c9d };
+  yield { arg1: 67, eff: 0xc7867c9d };
+  return add(4)(5);
+}
 ---------------OUTPUT-------------------
 9
 ---------------EFFECTS------------------

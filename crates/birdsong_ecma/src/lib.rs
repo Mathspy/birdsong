@@ -104,6 +104,7 @@ pub enum EcmaStatement {
     ExpressionStatement(Box<EcmaExpressionStatement>),
     ReturnStatement(Box<EcmaReturnStatement>),
     DeclarationStatement(Box<EcmaDeclarationStatement>),
+    FunctionStatement(Box<EcmaFunctionStatement>),
 }
 
 impl Display for EcmaStatement {
@@ -118,6 +119,9 @@ impl Display for EcmaStatement {
             EcmaStatement::ReturnStatement(ecma_return_statement) => ecma_return_statement.fmt(f),
             EcmaStatement::DeclarationStatement(ecma_declaration_statement) => {
                 ecma_declaration_statement.fmt(f)
+            }
+            EcmaStatement::FunctionStatement(ecma_function_statement) => {
+                ecma_function_statement.fmt(f)
             }
         }
     }
@@ -178,6 +182,27 @@ impl Display for EcmaDeclarationStatement {
 }
 
 #[derive(Debug)]
+pub struct EcmaFunctionStatement {
+    pub is_generator: bool,
+    pub name: Cow<'static, str>,
+    pub params: EcmaFormalParameters,
+    pub body: Vec<EcmaStatement>,
+}
+
+impl Display for EcmaFunctionStatement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "function{gen} {name}({params}){{{body}}}",
+            gen = if self.is_generator { "*" } else { "" },
+            name = self.name,
+            params = CommaSeparatedList(&self.params.items),
+            body = List(&self.body)
+        )
+    }
+}
+
+#[derive(Debug)]
 pub enum EcmaExpression {
     NullExpression,
     CallExpression(Box<EcmaCallExpression>),
@@ -186,6 +211,7 @@ pub enum EcmaExpression {
     BinaryExpression(Box<EcmaBinaryExpression>),
     IdentifierExpression(Box<EcmaIdentifierExpression>),
     ObjectLiteralExpression(Box<EcmaObjectLiteralExpression>),
+    YieldExpression(Box<EcmaYieldExpression>),
 }
 
 impl Display for EcmaExpression {
@@ -206,6 +232,7 @@ impl Display for EcmaExpression {
             EcmaExpression::ObjectLiteralExpression(ecma_object_literal_expression) => {
                 ecma_object_literal_expression.fmt(f)
             }
+            EcmaExpression::YieldExpression(ecma_yield_expression) => ecma_yield_expression.fmt(f),
         }
     }
 }
@@ -353,6 +380,22 @@ impl Display for EcmaObjectLiteralExpression {
             Ok(())
         })?;
         f.write_char('}')?;
+
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct EcmaYieldExpression {
+    pub argument: Option<EcmaExpression>,
+}
+
+impl Display for EcmaYieldExpression {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "yield ")?;
+        if let Some(argument) = &self.argument {
+            argument.fmt(f)?;
+        }
 
         Ok(())
     }
