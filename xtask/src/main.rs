@@ -130,18 +130,20 @@ enum TestResult {
     },
 }
 
+struct InvalidTest;
+
 impl TestResult {
-    fn new(content: &str, result_section: &str) -> Self {
+    fn new(content: &str, result_section: &str) -> Result<Self, InvalidTest> {
         let all_sections = match result_section.split_once(GENERATED_SECTION_DELIMITED) {
             Some(("\n", all_sections)) => all_sections.trim(),
             _ => match result_section.split_once(ERRORS_SECTION_DELIMITED) {
                 Some(("\n", errors)) => {
-                    return TestResult::Fail {
+                    return Ok(TestResult::Fail {
                         content: content.to_owned(),
                         errors: errors.trim_matches('\n').to_owned(),
-                    };
+                    });
                 }
-                _ => todo!(),
+                _ => return Err(InvalidTest),
             },
         };
         let (generated, output_and_maybe_effects) =
@@ -149,7 +151,7 @@ impl TestResult {
                 Some((generated, output_and_maybe_effects)) => {
                     (generated.trim(), output_and_maybe_effects)
                 }
-                _ => todo!(),
+                _ => return Err(InvalidTest),
             };
         let (output, effects) = match output_and_maybe_effects.split_once(EFFECT_SECTION_DELIMITED)
         {
@@ -157,12 +159,12 @@ impl TestResult {
             _ => (output_and_maybe_effects.trim(), None),
         };
 
-        TestResult::Success {
+        Ok(TestResult::Success {
             content: content.to_owned(),
             generated: generated.to_owned(),
             output: output.to_owned(),
             effects,
-        }
+        })
     }
 
     fn as_snapshot(&self) -> String {
@@ -410,8 +412,13 @@ fn run_test(test_content: &str) -> TestResult {
 #[derive(Debug)]
 enum RunResult {
     Untested(TestResult),
-    Changed { old: TestResult, new: TestResult },
+    Changed {
+        old: TestResult,
+        new: TestResult,
+    },
     Passing,
+    /// The test file itself couldn't be parsed
+    InvalidTest,
 }
 
 fn test_file(test_content: &str) -> RunResult {
@@ -422,11 +429,13 @@ fn test_file(test_content: &str) -> RunResult {
 
     let results_section = match results_section.split_once(RESULTS_SECTION_DELIMITER) {
         Some((results_section, "\n")) => results_section,
-        Some(_) => todo!(),
-        None => todo!(),
+        _ => return RunResult::InvalidTest,
     };
 
-    let old_result = TestResult::new(test_content, results_section);
+    let old_result = match TestResult::new(test_content, results_section) {
+        Ok(old_result) => old_result,
+        Err(InvalidTest) => return RunResult::InvalidTest,
+    };
     let new_result = run_test(test_content);
 
     if new_result == old_result {
@@ -504,7 +513,7 @@ fn run_tests(subcommand: Option<String>) -> ExitCode {
     terminal::clear_and_reset_cursor();
     println!("{results}\n\nin {:.3}s", test_run_time.as_secs_f32());
 
-    if results.failing > 0 {
+    if results.has_errors() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -516,6 +525,7 @@ fn run_tests(subcommand: Option<String>) -> ExitCode {
 struct ResultsSummary {
     passing: usize,
     failing: usize,
+    invalid: Vec<PathBuf>,
 
     /// Sub-count of new that represents a new test output the user accepted
     new: usize,
@@ -524,8 +534,12 @@ struct ResultsSummary {
 }
 
 impl ResultsSummary {
+    fn has_errors(&self) -> bool {
+        self.failing + self.invalid.len() > 0
+    }
+
     fn total(&self) -> usize {
-        self.passing + self.failing
+        self.passing + self.failing + self.invalid.len()
     }
 
     fn percentage_passing(&self) -> f64 {
@@ -534,6 +548,10 @@ impl ResultsSummary {
 
     fn percentage_failing(&self) -> f64 {
         ((self.failing as f64) / (self.total() as f64)) * 100.0
+    }
+
+    fn percentage_invalid(&self) -> f64 {
+        ((self.invalid.len() as f64) / (self.total() as f64)) * 100.0
     }
 }
 
@@ -563,6 +581,24 @@ impl fmt::Display for ResultsSummary {
             self.total(),
             self.percentage_failing()
         )?;
+
+        write!(
+            f,
+            "
+    Invalid tests: {}/{} [{:.2}%]",
+            self.invalid.len(),
+            self.total(),
+            self.percentage_invalid()
+        )?;
+
+        self.invalid.iter().try_for_each(|path| {
+            write!(
+                f,
+                "
+        - {}",
+                path.display()
+            )
+        })?;
 
         Ok(())
     }
@@ -626,6 +662,13 @@ fn result_thread(dir: PathBuf, receiver: mpsc::Receiver<(PathBuf, RunResult)>) -
             }
             RunResult::Passing => {
                 results.passing += 1;
+
+                continue;
+            }
+            RunResult::InvalidTest => {
+                results
+                    .invalid
+                    .push(test.strip_prefix(&dir).unwrap().to_path_buf());
 
                 continue;
             }
