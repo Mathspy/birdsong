@@ -104,6 +104,17 @@ const ECMA_ORCHESTRATOR: &str = r#"
     console.log(output);
 })();"#;
 
+fn panic_with_path<P: AsRef<Path>>(
+    cause: &'static str,
+    path: P,
+    root: &dyn std::error::Error,
+) -> ! {
+    panic!(
+        "{cause} file {path}\nCaused by: {root}",
+        path = path.as_ref().display()
+    )
+}
+
 fn dir_from_root<P>(dir: P) -> PathBuf
 where
     P: AsRef<Path>,
@@ -226,6 +237,9 @@ impl TestResult {
         }
     }
 
+    /// This function will panic if it can't save because if that happens then the user is very
+    /// likely running us without enough permissions which isn't worth explaining in the output test
+    /// summary individually.
     fn save<P>(&self, path: P)
     where
         P: AsRef<Path>,
@@ -235,10 +249,11 @@ impl TestResult {
         let mut file = fs::OpenOptions::new()
             .write(true)
             .truncate(true)
-            .open(path)
-            .expect("TODO");
+            .open(&path)
+            .unwrap_or_else(|err| panic_with_path("couldn't open", &path, &err));
 
-        file.write_all(snapshot.as_bytes()).expect("TODO");
+        file.write_all(snapshot.as_bytes())
+            .unwrap_or_else(|err| panic_with_path("couldn't write", &path, &err));
     }
 }
 
