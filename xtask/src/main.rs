@@ -612,11 +612,7 @@ fn result_thread(dir: PathBuf, receiver: mpsc::Receiver<(PathBuf, RunResult)>) -
         let mut buf = String::with_capacity(16);
 
         while stdin.read_line(&mut buf).is_ok() {
-            let Ok(_) = stdin_sender.send(match buf.as_str().trim() {
-                "y" | "Y" => true,
-                "n" | "N" => false,
-                _ => todo!(),
-            }) else {
+            let Ok(_) = stdin_sender.send(buf.trim().to_string()) else {
                 // The receiver end closed, we can shut down the thread now
                 break;
             };
@@ -638,8 +634,6 @@ fn result_thread(dir: PathBuf, receiver: mpsc::Receiver<(PathBuf, RunResult)>) -
                     test.strip_prefix(&dir).unwrap().display()
                 );
                 println!("{test_result}");
-                print!("Accept? (y/n)");
-                io::stdout().flush().unwrap();
 
                 (test_result, true)
             }
@@ -655,8 +649,6 @@ fn result_thread(dir: PathBuf, receiver: mpsc::Receiver<(PathBuf, RunResult)>) -
                 println!("{old}\n");
                 println!("{}:", terminal::underline("New"));
                 println!("{new}");
-                print!("Accept? (y/n)");
-                io::stdout().flush().unwrap();
 
                 (new, false)
             }
@@ -674,24 +666,39 @@ fn result_thread(dir: PathBuf, receiver: mpsc::Receiver<(PathBuf, RunResult)>) -
             }
         };
 
-        let accepted = match stdin_receiver.recv() {
-            Ok(accepted) => accepted,
-            Err(mpsc::RecvError) => todo!(),
-        };
+        // Loop until the user provides us a valid answer for the prompt
+        loop {
+            print!("Accept? (y/n) ");
+            io::stdout().flush().unwrap();
 
-        if !accepted {
-            results.failing += 1;
-            continue;
+            let user_input = match stdin_receiver.recv() {
+                Ok(accepted) => accepted,
+                Err(mpsc::RecvError) => todo!(),
+            };
+
+            match user_input.as_str() {
+                // Save snapshot
+                "y" | "Y" => {
+                    result_to_save_on_accept.save(test);
+
+                    if first_time_running_test {
+                        results.new += 1;
+                    } else {
+                        results.updated += 1;
+                    }
+                    results.passing += 1;
+
+                    break;
+                }
+                // Consider test to be failed since the change wasn't accepted
+                "n" | "N" => {
+                    results.failing += 1;
+
+                    break;
+                }
+                unknown => println!("Unknown command '{unknown}'"),
+            }
         }
-
-        result_to_save_on_accept.save(test);
-
-        if first_time_running_test {
-            results.new += 1;
-        } else {
-            results.updated += 1;
-        }
-        results.passing += 1;
     }
 
     results
