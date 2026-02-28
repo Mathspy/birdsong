@@ -31,7 +31,7 @@ impl hir::RootScope {
                     },
                 ),
                 (
-                    interner.get_or_intern("String"),
+                    interner.get_or_intern("str"),
                     hir::Ty {
                         kind: TyKind::String,
                         // string type is builtin
