@@ -74,7 +74,7 @@ const ECMA_ORCHESTRATOR: &str = r#"
 
         while (!done) {
             if (value.eff === 0x76efbbb3) { // Console
-                logToStderr(`log(${value.arg1})\n`);
+                logToStderr(`log(${JSON.stringify(value.arg1)})\n`);
 
                 ({ value, done } = gen.next(null));
             } else if (value.eff === 0xe6056d2e) { // Random
@@ -101,7 +101,7 @@ const ECMA_ORCHESTRATOR: &str = r#"
     }
     // end hack
 
-    console.log(output);
+    console.log(JSON.stringify(output));
 })();"#;
 
 fn panic_with_path<P: AsRef<Path>>(
