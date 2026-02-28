@@ -597,23 +597,25 @@ impl fmt::Display for ResultsSummary {
             self.percentage_failing()
         )?;
 
-        write!(
-            f,
-            "
-    Invalid tests: {}/{} [{:.2}%]",
-            self.invalid.len(),
-            self.total(),
-            self.percentage_invalid()
-        )?;
-
-        self.invalid.iter().try_for_each(|path| {
+        if !self.invalid.is_empty() {
             write!(
                 f,
                 "
+    Invalid tests: {}/{} [{:.2}%]",
+                self.invalid.len(),
+                self.total(),
+                self.percentage_invalid()
+            )?;
+
+            self.invalid.iter().try_for_each(|path| {
+                write!(
+                    f,
+                    "
         - {}",
-                path.display()
-            )
-        })?;
+                    path.display()
+                )
+            })?;
+        }
 
         Ok(())
     }
