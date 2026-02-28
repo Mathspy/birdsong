@@ -51,6 +51,12 @@ pub enum Token {
     #[regex(r"[1-9][_1-9]*", |lex| lex.slice().parse::<i64>().unwrap())]
     Int(i64),
 
+    #[regex(r#"".*?""#, |lex| {
+        let slice = lex.slice();
+        lex.extras.get_or_intern(&slice[1..slice.len() - 1])
+    })]
+    String(InternedString),
+
     /// Same as Rust identifiers
     /// https://doc.rust-lang.org/beta/reference/identifiers.html
     #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*", |lex| lex.extras.get_or_intern(lex.slice()))]
@@ -82,6 +88,7 @@ impl fmt::Display for Token {
             Token::Bar => f.write_str("`|`"),
             Token::Unexpected(char) => write!(f, "`{char}`"),
             Token::Int(_) => f.write_str("integer literal"),
+            Token::String(_) => f.write_str("string literal"),
             Token::Ident(_) => f.write_str("identity"),
             Token::Eof => f.write_str("end of input"),
         }

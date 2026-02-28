@@ -12,7 +12,7 @@ use birdsong_ecma::{
     EcmaAst, EcmaCallExpression, EcmaExpression, EcmaExpressionStatement, EcmaFormalParameter,
     EcmaFormalParameters, EcmaFunctionStatement, EcmaIdentifierExpression, EcmaNumericLiteral,
     EcmaNumericLiteralKind, EcmaObjectLiteralExpression, EcmaReturnStatement, EcmaStatement,
-    EcmaYieldExpression,
+    EcmaStringLiteral, EcmaYieldExpression,
 };
 
 pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
@@ -190,6 +190,9 @@ pub fn generate_ecma(hir: Hir<Typed>, env: Scope) -> String {
             Expr::IntLit(int) => EcmaExpression::NumericLiteral(Box::new(EcmaNumericLiteral {
                 kind: EcmaNumericLiteralKind::Int(int.value),
                 hex: false,
+            })),
+            Expr::StringLit(string) => EcmaExpression::StringLiteral(Box::new(EcmaStringLiteral {
+                value: Cow::from(scope.interner.resolve(&string.value).to_owned()),
             })),
             Expr::Reference(reference) => {
                 EcmaExpression::IdentifierExpression(Box::new(EcmaIdentifierExpression {

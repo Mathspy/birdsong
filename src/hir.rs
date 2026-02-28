@@ -10,7 +10,7 @@ use crate::{
 };
 
 pub struct RootScope {
-    pub builtin_types: [(InternedString, Ty); 1],
+    pub builtin_types: [(InternedString, Ty); 2],
     pub builtin_references: [(InternedString, Ty, ReferenceInfoSource); 1],
 }
 
@@ -161,6 +161,21 @@ impl IntLitExpr {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct StringLitExpr {
+    pub value: InternedString,
+
+    pub span: Span,
+}
+impl StringLitExpr {
+    fn from_ast(ast: parse::StringLitExpr, _context: &AstLoweringContext) -> StringLitExpr {
+        StringLitExpr {
+            value: ast.value,
+            span: ast.span,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 pub struct UnitLitExpr {
     pub span: Span,
 }
@@ -296,6 +311,7 @@ impl FunctionCallExpr<Lowered> {
 pub enum Expr<S: Stage> {
     UnitLit(UnitLitExpr),
     IntLit(IntLitExpr),
+    StringLit(StringLitExpr),
     Reference(Reference<S>),
     FunctionCall(Box<FunctionCallExpr<S>>),
 }
@@ -308,6 +324,7 @@ where
         match self {
             Expr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
             Expr::IntLit(int_lit_expr) => int_lit_expr.span,
+            Expr::StringLit(expr) => expr.span,
             Expr::Reference(reference) => reference.identifier.span,
             Expr::FunctionCall(function_call_expr) => function_call_expr.span,
         }
@@ -325,6 +342,10 @@ impl Expr<Typed> {
                 kind: TyKind::Int,
                 span,
             },
+            &Expr::StringLit(StringLitExpr { span, .. }) => Ty {
+                kind: TyKind::String,
+                span,
+            },
             Expr::Reference(hir_reference) => hir_reference.ty.0.clone(),
             Expr::FunctionCall(hir_function_call_expr) => hir_function_call_expr.ty.0.clone(),
         }
@@ -340,6 +361,7 @@ impl Expr<Lowered> {
             parse::Expr::IntLit(int_lit_expr) => {
                 Expr::IntLit(IntLitExpr::from_ast(int_lit_expr, context))
             }
+            parse::Expr::StringLit(expr) => Expr::StringLit(StringLitExpr::from_ast(expr, context)),
             parse::Expr::Identifier(identifier) => {
                 Expr::Reference(Reference::from_ast(identifier, context))
             }
@@ -395,6 +417,7 @@ pub struct FuncSignature {
 pub enum TyKind {
     Unit,
     Int,
+    String,
     Fn(FuncSignature),
 }
 

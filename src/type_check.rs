@@ -31,6 +31,13 @@ impl fmt::Display for TyKind {
                     f.write_str("`int`")
                 }
             }
+            TyKind::String => {
+                if f.alternate() {
+                    f.write_str("String")
+                } else {
+                    f.write_str("`String`")
+                }
+            }
             TyKind::Fn(sig) => {
                 f.write_str("`fn(")?;
                 write!(f, "{:#}", sig.arg.kind)?;
@@ -229,6 +236,7 @@ fn type_check_expr<'hir>(
     match expr {
         Expr::UnitLit(unit_lit_expr) => Ok(Expr::UnitLit(unit_lit_expr)),
         Expr::IntLit(int_lit_expr) => Ok(Expr::IntLit(int_lit_expr)),
+        Expr::StringLit(expr) => Ok(Expr::StringLit(expr)),
         Expr::Reference(reference) => match reference.info {
             Some(info) => {
                 let type_id = info.ty?;
@@ -246,7 +254,7 @@ fn type_check_expr<'hir>(
         },
         Expr::FunctionCall(function_call_expr) => {
             let callee = match function_call_expr.callee {
-                Expr::UnitLit(_) | Expr::IntLit(_) => todo!(),
+                Expr::UnitLit(_) | Expr::IntLit(_) | Expr::StringLit(_) => todo!(),
                 Expr::Reference(reference) => {
                     let Some(info) = reference.info else {
                         context.errors.push(TypeError::UnknownFunction {

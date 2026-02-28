@@ -21,14 +21,24 @@ impl Scope {
 impl hir::RootScope {
     pub fn standard_library(interner: Arc<ThreadedRodeo>) -> Self {
         Self {
-            builtin_types: [(
-                interner.get_or_intern("int"),
-                hir::Ty {
-                    kind: TyKind::Int,
-                    // int type is builtin
-                    span: Span::builtin(),
-                },
-            )],
+            builtin_types: [
+                (
+                    interner.get_or_intern("int"),
+                    hir::Ty {
+                        kind: TyKind::Int,
+                        // int type is builtin
+                        span: Span::builtin(),
+                    },
+                ),
+                (
+                    interner.get_or_intern("String"),
+                    hir::Ty {
+                        kind: TyKind::String,
+                        // string type is builtin
+                        span: Span::builtin(),
+                    },
+                ),
+            ],
             builtin_references: [(
                 interner.get_or_intern("add"),
                 hir::Ty {

@@ -13,6 +13,13 @@ pub struct IntLitExpr {
 }
 
 #[derive(Debug, PartialEq)]
+pub struct StringLitExpr {
+    pub value: InternedString,
+
+    pub span: Span,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct UnitLitExpr {
     pub span: Span,
 }
@@ -36,6 +43,7 @@ pub struct FunctionCallExpr {
 pub enum Expr {
     UnitLit(UnitLitExpr),
     IntLit(IntLitExpr),
+    StringLit(StringLitExpr),
     Identifier(Identifier),
     FunctionCall(Box<FunctionCallExpr>),
 }
@@ -45,6 +53,7 @@ impl Expr {
         match self {
             Expr::UnitLit(unit_lit_expr) => unit_lit_expr.span,
             Expr::IntLit(int_lit_expr) => int_lit_expr.span,
+            Expr::StringLit(expr) => expr.span,
             Expr::Identifier(identifier) => identifier.span,
             Expr::FunctionCall(function_call_expr) => function_call_expr.span,
         }
@@ -408,6 +417,10 @@ impl Parser {
     fn parse_expr(&mut self) -> Result<Expr, ParseError> {
         match self.next() {
             (Token::Int(int), span) => Ok(Expr::IntLit(IntLitExpr { value: int, span })),
+            (Token::String(string), span) => Ok(Expr::StringLit(StringLitExpr {
+                value: string,
+                span,
+            })),
             (Token::ParenOpen, span @ Span { start, .. }) => match self.next() {
                 (Token::ParenClose, Span { end, .. }) => Ok(Expr::UnitLit(UnitLitExpr {
                     span: Span::new(start, end),
