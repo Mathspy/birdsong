@@ -96,7 +96,7 @@ const ECMA_ORCHESTRATOR: &str = r#"
     // TODO:
     // This next section is a hack until we emit information about what kind of program we
     // generated _somewhere_
-    if (typeof output[Symbol.iterator] === "function") {
+    if (output instanceof Iterator && typeof output[Symbol.iterator] === "function") {
         output = test_handler(output);
     }
     // end hack
